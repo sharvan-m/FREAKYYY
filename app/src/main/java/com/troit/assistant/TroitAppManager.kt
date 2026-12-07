@@ -35,21 +35,6 @@ class TroitAppManager(private val context: Context) {
             .sortedBy { it.name.lowercase() }
     }
 
-    fun findApps(command: String): List<TroitApp> {
-        val query = command.lowercase()
-            .replace("open", "")
-            .replace("launch", "")
-            .replace("start", "")
-            .trim()
-
-        if (query.isBlank()) return emptyList()
-
-        return getInstalledApps().filter { app ->
-            app.name.lowercase().contains(query) ||
-                    query.contains(app.name.lowercase())
-        }
-    }
-
     fun launchApp(app: TroitApp): Boolean {
         return try {
             val launchIntent =

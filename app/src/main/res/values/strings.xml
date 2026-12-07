@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Troit</string>
+    <string name="troit_accessibility_label">Troit Device Control</string>
+    <string name="troit_accessibility_description">Lets Troit toggle system settings (Bluetooth, Wi-Fi, Mobile Data, Auto-Rotate), navigate screens, and automate tasks across apps when requested.</string>
 </resources>

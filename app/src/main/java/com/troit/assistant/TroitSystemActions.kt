@@ -1,0 +1,1238 @@
+package com.troit.assistant
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.provider.Settings
+import android.view.KeyEvent
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.math.roundToInt
+
+data class SystemActionOutcome(
+    val success: Boolean,
+    val message: String
+)
+
+data class ResolvedContact(
+    val displayName: String,
+    val phoneNumber: String
+)
+
+/**
+ * Unified Android device controller handling direct system APIs, intents,
+ * contacts lookup, and Accessibility-backed toggles for protected OS switches.
+ */
+object TroitSystemActions {
+
+    fun hasPermission(context: Context, permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun canWriteSystemSettings(context: Context): Boolean {
+        return Settings.System.canWrite(context)
+    }
+
+    fun hasDndAccess(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        return nm.isNotificationPolicyAccessGranted
+    }
+
+    fun isAccessibilityEnabled(): Boolean = TroitAccessibilityService.isConnected()
+
+    fun setAlarm(
+        context: Context,
+        hour: Int,
+        minute: Int,
+        message: String = ""
+    ): SystemActionOutcome {
+        if (hour !in 0..23 || minute !in 0..59) {
+            return SystemActionOutcome(false, "Tell me a valid time for the alarm.")
+        }
+
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (message.isNotBlank()) {
+                putExtra(AlarmClock.EXTRA_MESSAGE, message)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        return try {
+            context.startActivity(intent)
+            SystemActionOutcome(true, "Alarm set for ${formatTime(hour, minute)}.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't find a Clock app to set that alarm.")
+        }
+    }
+
+    fun setTimer(
+        context: Context,
+        durationSeconds: Int,
+        message: String = ""
+    ): SystemActionOutcome {
+        if (durationSeconds <= 0) {
+            return SystemActionOutcome(false, "Tell me how long the timer should be.")
+        }
+
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, durationSeconds)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (message.isNotBlank()) {
+                putExtra(AlarmClock.EXTRA_MESSAGE, message)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        return try {
+            context.startActivity(intent)
+            SystemActionOutcome(true, "Timer set for ${formatDuration(durationSeconds)}.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't find a Clock app to start that timer.")
+        }
+    }
+
+    fun setFlashlight(context: Context, enabled: Boolean): SystemActionOutcome {
+        return try {
+            val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return SystemActionOutcome(false, "Camera flashlight service is unavailable.")
+
+            val flashCameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                val chars = cameraManager.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val isBack = chars.get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK
+                hasFlash && isBack
+            } ?: cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return SystemActionOutcome(false, "No flashlight was found on this device.")
+
+            cameraManager.setTorchMode(flashCameraId, enabled)
+            SystemActionOutcome(true, if (enabled) "Flashlight turned on." else "Flashlight turned off.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't change the flashlight right now.")
+        }
+    }
+
+    fun resolveContact(context: Context, query: String): ResolvedContact? {
+        val trimmed = query.trim()
+        if (trimmed.isBlank() || !hasPermission(context, Manifest.permission.READ_CONTACTS)) {
+            return null
+        }
+
+        val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
+        val args = arrayOf("%$trimmed%")
+
+        return try {
+            context.contentResolver.query(uri, projection, selection, args, null)?.use { cursor ->
+                val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                var bestMatch: ResolvedContact? = null
+                val lowerQuery = trimmed.lowercase(Locale.ROOT)
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameCol)?.trim().orEmpty()
+                    val number = cursor.getString(numCol)?.trim().orEmpty()
+                    if (number.isBlank()) continue
+                    if (name.lowercase(Locale.ROOT) == lowerQuery) {
+                        return ResolvedContact(name, number)
+                    }
+                    if (bestMatch == null) {
+                        bestMatch = ResolvedContact(name.ifBlank { trimmed }, number)
+                    }
+                }
+                bestMatch
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun dialNumber(
+        context: Context,
+        phoneNumber: String,
+        contactQuery: String = ""
+    ): SystemActionOutcome {
+        var resolvedName = contactQuery.trim()
+        var targetNumber = phoneNumber.trim()
+
+        if (targetNumber.isBlank() && resolvedName.isNotBlank()) {
+            if (!hasPermission(context, Manifest.permission.READ_CONTACTS)) {
+                return SystemActionOutcome(
+                    false,
+                    "Grant Contacts permission in Apps so I can look up $resolvedName, or say the phone number."
+                )
+            }
+            val contact = resolveContact(context, resolvedName)
+                ?: return SystemActionOutcome(false, "I couldn't find $resolvedName in your contacts.")
+            resolvedName = contact.displayName
+            targetNumber = contact.phoneNumber
+        }
+
+        val cleaned = targetNumber.replace(Regex("""[^\d+*#]"""), "")
+        if (cleaned.isBlank()) {
+            return SystemActionOutcome(false, "Tell me the phone number or contact name to call.")
+        }
+
+        val canCallDirectly = hasPermission(context, Manifest.permission.CALL_PHONE)
+        val action = if (canCallDirectly) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:${Uri.encode(cleaned)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val targetLabel = if (resolvedName.isNotBlank()) "$resolvedName ($cleaned)" else cleaned
+
+        return try {
+            context.startActivity(intent)
+            SystemActionOutcome(
+                true,
+                if (canCallDirectly) "Calling $targetLabel." else "Opening dialer for $targetLabel."
+            )
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't start the phone call.")
+        }
+    }
+
+    fun composeSms(
+        context: Context,
+        phoneNumber: String,
+        message: String = "",
+        contactQuery: String = ""
+    ): SystemActionOutcome {
+        var resolvedName = contactQuery.trim()
+        var targetNumber = phoneNumber.trim()
+
+        if (targetNumber.isBlank() && resolvedName.isNotBlank()) {
+            if (!hasPermission(context, Manifest.permission.READ_CONTACTS)) {
+                return SystemActionOutcome(
+                    false,
+                    "Grant Contacts permission in Apps so I can message $resolvedName, or say the number."
+                )
+            }
+            val contact = resolveContact(context, resolvedName)
+                ?: return SystemActionOutcome(false, "I couldn't find $resolvedName in your contacts.")
+            resolvedName = contact.displayName
+            targetNumber = contact.phoneNumber
+        }
+
+        val cleaned = targetNumber.replace(Regex("""[^\d+]"""), "")
+        if (cleaned.isBlank()) {
+            return SystemActionOutcome(false, "Tell me the contact name or number for the SMS.")
+        }
+
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$cleaned")).apply {
+            if (message.isNotBlank()) {
+                putExtra("sms_body", message)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val targetLabel = if (resolvedName.isNotBlank()) "$resolvedName ($cleaned)" else cleaned
+
+        return try {
+            context.startActivity(intent)
+            SystemActionOutcome(true, "Opening SMS composer for $targetLabel.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't open your SMS app.")
+        }
+    }
+
+    fun composeEmail(
+        context: Context,
+        recipient: String,
+        subject: String = "",
+        body: String = ""
+    ): SystemActionOutcome {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(recipient.trim())}")).apply {
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+            if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            SystemActionOutcome(
+                true,
+                if (recipient.isNotBlank()) "Opening email draft to ${recipient.trim()}." else "Opening email composer."
+            )
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't find an email app.")
+        }
+    }
+
+    suspend fun openQrScanner(context: Context): SystemActionOutcome {
+        val service = TroitAccessibilityService.instance
+        if (service == null) {
+            openAccessibilitySettings(context)
+            return SystemActionOutcome(
+                false,
+                "Enable Troit Device Control in Accessibility Settings so I can tap Scan code."
+            )
+        }
+        service.performGlobal("quick_settings")
+        delay(320L)
+        val clicked = service.findAndClickLabel(
+            candidateLabels = listOf("Scan code", "QR scanner", "Scan QR", "QR code", "Scanner"),
+            timeoutMs = 1800L
+        )
+        return if (clicked) {
+            SystemActionOutcome(true, "Opening Scan code.")
+        } else {
+            service.performGlobal("back")
+            SystemActionOutcome(false, "I couldn't find the Scan code tile in Control Centre.")
+        }
+    }
+
+    suspend fun getConnectedWifiInfo(context: Context): SystemActionOutcome {
+        // ConnectivityService throws SecurityException when ACCESS_NETWORK_STATE is absent
+        // or revoked by the OEM, which would otherwise crash the whole app.
+        val onWifi = try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.getNetworkCapabilities(cm.activeNetwork)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        } catch (_: Exception) {
+            null
+        }
+        if (onWifi == false) {
+            return SystemActionOutcome(true, "Wi-Fi is not connected right now.")
+        }
+
+        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val rawSsid = try {
+            wifiManager?.connectionInfo?.ssid?.trim()?.removeSurrounding("\"")
+        } catch (_: Exception) {
+            null
+        }
+        if (!rawSsid.isNullOrBlank() &&
+            !rawSsid.equals("<unknown ssid>", ignoreCase = true)
+        ) {
+            return SystemActionOutcome(true, "Connected to Wi-Fi: $rawSsid.")
+        }
+
+        val service = TroitAccessibilityService.instance
+        if (service != null) {
+            // 1. Quick Settings tile: cheapest, barely disturbs the screen.
+            service.performGlobal("quick_settings")
+            delay(300L)
+            val tileLabel = service.findNodeLabelContaining(
+                substrings = listOf("Wi-Fi-Connected", "Wi-Fi", "WLAN"),
+                timeoutMs = 1800L
+            )
+            service.performGlobal("back")
+            if (!tileLabel.isNullOrBlank()) {
+                val parsed = parseWifiNameFromTileLabel(tileLabel)
+                if (parsed.isNotBlank()) {
+                    return SystemActionOutcome(true, "Connected to Wi-Fi: $parsed.")
+                }
+            }
+
+            // 2. Open Wi-Fi settings, read the connected row, come straight back.
+            val rowLabel = readLabelFromScreen(
+                context = context,
+                settingsAction = Settings.ACTION_WIFI_SETTINGS,
+                matchSubstrings = listOf(",connected")
+            )
+            val ssid = rowLabel?.let { parseWifiNameFromSettingsRow(it) }.orEmpty()
+            if (ssid.isNotBlank()) {
+                return SystemActionOutcome(true, "Connected to Wi-Fi: $ssid.")
+            }
+        }
+
+        openSettingsPage(context, "wifi")
+        return SystemActionOutcome(
+            true,
+            "Wi-Fi is connected. Opened Wi-Fi settings because Android hid the network name."
+        )
+    }
+
+    /**
+     * Opens a Settings screen, reads one matching label off it, then returns to Troit.
+     * Used for facts Android will not expose through an API, so the user gets the answer
+     * in the chat instead of being dumped on a Settings page.
+     */
+    private suspend fun readLabelFromScreen(
+        context: Context,
+        settingsAction: String,
+        matchSubstrings: List<String>,
+        timeoutMs: Long = 2600L
+    ): String? {
+        val service = TroitAccessibilityService.instance ?: return null
+        if (!openSettingsPageFallbackIntent(context, settingsAction)) return null
+        delay(650L)
+        val label = service.findNodeLabelContaining(matchSubstrings, timeoutMs)
+        returnToTroit(context)
+        return label
+    }
+
+    /** Brings Troit's own window back to the front after a detour through another app. */
+    fun returnToTroit(context: Context) {
+        try {
+            val intent = context.packageManager
+                .getLaunchIntentForPackage(context.packageName)
+                ?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                } ?: return
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * vivo Wi-Fi settings renders the connected row as one composite description:
+     * "Heylooow,Wi-Fi,Secure network. 2.4G network. Signal strength: 4 bars/4 bars.,Connected (tap to share)"
+     * The SSID is the field before the first comma.
+     */
+    internal fun parseWifiNameFromSettingsRow(label: String): String {
+        if (!label.contains(",connected", ignoreCase = true)) return ""
+        val candidate = label.substringBefore(',').trim()
+        if (candidate.isBlank() || candidate.contains("connected", ignoreCase = true)) return ""
+        return candidate
+    }
+
+    internal fun parseWifiNameFromTileLabel(label: String): String {
+        // Vivo Control Centre format: "Wi-Fi-ConnectedHeylooow-Signal strength: 4 bars of 4 bars"
+        val vivoMatch = Regex("""Wi-?Fi-Connected(.+?)(?:-Signal|$)""", RegexOption.IGNORE_CASE)
+            .find(label)
+        if (vivoMatch != null) {
+            return vivoMatch.groupValues[1].trim()
+        }
+        val clean = label
+            .replace(Regex("""Wi-?Fi|WLAN|Connected|,|Signal strength.*""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return clean
+    }
+
+    fun searchInYouTubeApp(
+        context: Context,
+        query: String,
+        appManager: TroitAppManager = TroitAppManager(context)
+    ): SystemActionOutcome {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            return SystemActionOutcome(false, "Tell me what to search on YouTube.")
+        }
+
+        val installed = appManager.getInstalledApps()
+        val preferredVideoPkg = TroitPreferenceManager(context).getPreferredPackage("video")
+        val candidateApps = buildList {
+            preferredVideoPkg?.let { pkg ->
+                installed.firstOrNull { it.packageName == pkg && it.packageName.contains("youtube", true) }
+                    ?.let { add(it) }
+            }
+            installed.filter {
+                (it.name.contains("youtube", ignoreCase = true) ||
+                    it.packageName.contains("youtube", ignoreCase = true)) &&
+                    !it.name.contains("music", ignoreCase = true) &&
+                    !it.packageName.contains("music", ignoreCase = true)
+            }.sortedBy { app ->
+                when (app.packageName) {
+                    "app.morphe.android.youtube" -> 0
+                    "com.google.android.youtube" -> 1
+                    else -> 2
+                }
+            }.forEach { app ->
+                if (none { it.packageName == app.packageName }) add(app)
+            }
+        }
+
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val targetUri = Uri.parse("https://www.youtube.com/results?search_query=$encoded")
+
+        for (ytApp in candidateApps) {
+            val viewInYtIntent = Intent(Intent.ACTION_VIEW, targetUri).apply {
+                setPackage(ytApp.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(viewInYtIntent)
+                return SystemActionOutcome(true, "Searching \"$trimmed\" in ${ytApp.name}.")
+            } catch (_: Exception) {
+            }
+
+            val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage(ytApp.packageName)
+                putExtra("query", trimmed)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(searchIntent)
+                return SystemActionOutcome(true, "Searching \"$trimmed\" in ${ytApp.name}.")
+            } catch (_: Exception) {
+            }
+        }
+
+        return webSearchOrOpenUrl(context, targetUri.toString())
+    }
+
+    fun webSearchOrOpenUrl(
+        context: Context,
+        queryOrUrl: String,
+        appHint: String = "",
+        appMatcher: TroitAppMatcher? = null
+    ): SystemActionOutcome {
+        val trimmed = queryOrUrl.trim()
+        if (trimmed.isBlank()) {
+            return SystemActionOutcome(false, "Tell me what you want to search or open.")
+        }
+
+        val looksLikeUrl = trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            (!trimmed.contains(' ') && trimmed.contains('.') && trimmed.length > 3)
+
+        val targetUri = if (looksLikeUrl) {
+            val normalized = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            Uri.parse(normalized)
+        } else {
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            Uri.parse("https://www.google.com/search?q=$encoded")
+        }
+
+        val targetPackage = if (appHint.isNotBlank() && appMatcher != null) {
+            appMatcher.match(appHint).apps.firstOrNull()?.packageName
+        } else {
+            null
+        }
+
+        val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
+            if (!targetPackage.isNullOrBlank()) {
+                setPackage(targetPackage)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            val appSuffix = if (!targetPackage.isNullOrBlank()) " in ${appHint.trim()}" else ""
+            SystemActionOutcome(
+                true,
+                if (looksLikeUrl) "Opening $trimmed$appSuffix." else "Searching the web for \"$trimmed\"$appSuffix."
+            )
+        } catch (_: Exception) {
+            if (!targetPackage.isNullOrBlank()) {
+                return try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, targetUri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    )
+                    SystemActionOutcome(true, "Opening $trimmed.")
+                } catch (_: Exception) {
+                    SystemActionOutcome(false, "I couldn't open a web browser.")
+                }
+            }
+            SystemActionOutcome(false, "I couldn't open a web browser.")
+        }
+    }
+
+    fun createCalendarEvent(
+        context: Context,
+        title: String,
+        location: String = "",
+        description: String = "",
+        startMillis: Long = -1L
+    ): SystemActionOutcome {
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            if (title.isNotBlank()) putExtra(CalendarContract.Events.TITLE, title)
+            if (location.isNotBlank()) putExtra(CalendarContract.Events.EVENT_LOCATION, location)
+            if (description.isNotBlank()) putExtra(CalendarContract.Events.DESCRIPTION, description)
+            if (startMillis > 0L) {
+                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
+                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 60L * 60L * 1000L)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            val label = title.ifBlank { "new event" }
+            SystemActionOutcome(true, "Opening Calendar to add \"$label\".")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't open a Calendar app.")
+        }
+    }
+
+    fun openCamera(context: Context, videoMode: Boolean = false): SystemActionOutcome {
+        val action = if (videoMode) {
+            MediaStore.ACTION_VIDEO_CAPTURE
+        } else {
+            MediaStore.ACTION_IMAGE_CAPTURE
+        }
+        val intent = Intent(action).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            SystemActionOutcome(true, if (videoMode) "Opening camera for video." else "Opening camera.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't launch the camera.")
+        }
+    }
+
+    fun adjustVolume(
+        context: Context,
+        streamName: String = "media",
+        operation: String = "up",
+        levelPercent: Int = -1
+    ): SystemActionOutcome {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return SystemActionOutcome(false, "Audio service is unavailable.")
+
+        val streamType = when (streamName.trim().lowercase(Locale.ROOT)) {
+            "ring", "ringer", "call_ring" -> AudioManager.STREAM_RING
+            "alarm" -> AudioManager.STREAM_ALARM
+            "notification", "notifications" -> AudioManager.STREAM_NOTIFICATION
+            "voice", "call" -> AudioManager.STREAM_VOICE_CALL
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val streamLabel = when (streamType) {
+            AudioManager.STREAM_RING -> "Ring"
+            AudioManager.STREAM_ALARM -> "Alarm"
+            AudioManager.STREAM_NOTIFICATION -> "Notification"
+            AudioManager.STREAM_VOICE_CALL -> "Call"
+            else -> "Media"
+        }
+
+        val maxVol = audioManager.getStreamMaxVolume(streamType).coerceAtLeast(1)
+        val flags = AudioManager.FLAG_SHOW_UI
+
+        return try {
+            when (operation.trim().lowercase(Locale.ROOT)) {
+                "mute", "off" -> {
+                    audioManager.adjustStreamVolume(streamType, AudioManager.ADJUST_MUTE, flags)
+                    SystemActionOutcome(true, "$streamLabel volume muted.")
+                }
+                "unmute", "on" -> {
+                    audioManager.adjustStreamVolume(streamType, AudioManager.ADJUST_UNMUTE, flags)
+                    SystemActionOutcome(true, "$streamLabel volume unmuted.")
+                }
+                "max", "full" -> {
+                    audioManager.setStreamVolume(streamType, maxVol, flags)
+                    SystemActionOutcome(true, "$streamLabel volume set to 100%.")
+                }
+                "set" -> {
+                    val pct = levelPercent.coerceIn(0, 100)
+                    val targetIndex = ((pct / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+                    audioManager.setStreamVolume(streamType, targetIndex, flags)
+                    SystemActionOutcome(true, "$streamLabel volume set to $pct%.")
+                }
+                "down", "decrease", "lower" -> {
+                    val step = (maxVol / 7).coerceAtLeast(1)
+                    val current = audioManager.getStreamVolume(streamType)
+                    val next = (current - step).coerceAtLeast(0)
+                    audioManager.setStreamVolume(streamType, next, flags)
+                    val pct = ((next.toFloat() / maxVol) * 100f).roundToInt()
+                    SystemActionOutcome(true, "$streamLabel volume decreased to $pct%.")
+                }
+                else -> { // "up", "increase", "raise"
+                    val step = (maxVol / 7).coerceAtLeast(1)
+                    val current = audioManager.getStreamVolume(streamType)
+                    val next = (current + step).coerceAtMost(maxVol)
+                    audioManager.setStreamVolume(streamType, next, flags)
+                    val pct = ((next.toFloat() / maxVol) * 100f).roundToInt()
+                    SystemActionOutcome(true, "$streamLabel volume increased to $pct%.")
+                }
+            }
+        } catch (_: SecurityException) {
+            openNotificationPolicySettings(context)
+            SystemActionOutcome(
+                false,
+                "Grant Do Not Disturb access so Troit can mute or change ringer volume."
+            )
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't change the $streamLabel volume.")
+        }
+    }
+
+    fun setRingerMode(context: Context, mode: String): SystemActionOutcome {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return SystemActionOutcome(false, "Audio service is unavailable.")
+
+        val targetMode = when (mode.trim().lowercase(Locale.ROOT)) {
+            "silent", "mute" -> AudioManager.RINGER_MODE_SILENT
+            "vibrate", "vibration" -> AudioManager.RINGER_MODE_VIBRATE
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        val label = when (targetMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silent"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+            else -> "Ring"
+        }
+
+        if (targetMode == AudioManager.RINGER_MODE_SILENT && !hasDndAccess(context)) {
+            openNotificationPolicySettings(context)
+            return SystemActionOutcome(
+                false,
+                "Grant Do Not Disturb access on the screen that just opened so Troit can set Silent mode."
+            )
+        }
+
+        return try {
+            audioManager.ringerMode = targetMode
+            SystemActionOutcome(true, "Sound mode set to $label.")
+        } catch (_: SecurityException) {
+            openNotificationPolicySettings(context)
+            SystemActionOutcome(
+                false,
+                "Grant Do Not Disturb access so Troit can change sound mode."
+            )
+        }
+    }
+
+    fun setDoNotDisturb(context: Context, enabled: Boolean): SystemActionOutcome {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return SystemActionOutcome(false, "Notification service is unavailable.")
+
+        if (!nm.isNotificationPolicyAccessGranted) {
+            openNotificationPolicySettings(context)
+            return SystemActionOutcome(
+                false,
+                "Grant Do Not Disturb access on the screen that opened so Troit can toggle Do Not Disturb."
+            )
+        }
+
+        return try {
+            val filter = if (enabled) {
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            } else {
+                NotificationManager.INTERRUPTION_FILTER_ALL
+            }
+            nm.setInterruptionFilter(filter)
+            SystemActionOutcome(
+                true,
+                if (enabled) "Do Not Disturb turned on." else "Do Not Disturb turned off."
+            )
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't change Do Not Disturb right now.")
+        }
+    }
+
+    fun setBrightness(
+        context: Context,
+        operation: String = "set",
+        levelPercent: Int = 50
+    ): SystemActionOutcome {
+        if (!Settings.System.canWrite(context)) {
+            openWriteSettingsPermission(context)
+            return SystemActionOutcome(
+                false,
+                "Enable 'Allow modifying system settings' for Troit on the screen that opened."
+            )
+        }
+
+        val resolver = context.contentResolver
+        return try {
+            val op = operation.trim().lowercase(Locale.ROOT)
+            if (op == "auto") {
+                Settings.System.putInt(
+                    resolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                )
+                return SystemActionOutcome(true, "Adaptive brightness turned on.")
+            }
+
+            Settings.System.putInt(
+                resolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val target = when (op) {
+                "up", "increase" -> (current + 45).coerceAtMost(255)
+                "down", "decrease" -> (current - 45).coerceAtLeast(15)
+                "max", "full" -> 255
+                "min", "low" -> 20
+                else -> ((levelPercent.coerceIn(5, 100) / 100f) * 255f).roundToInt().coerceIn(10, 255)
+            }
+            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, target)
+            val pct = ((target / 255f) * 100f).roundToInt()
+            SystemActionOutcome(true, "Screen brightness set to $pct%.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't change the screen brightness.")
+        }
+    }
+
+    fun controlMedia(context: Context, action: String): SystemActionOutcome {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return SystemActionOutcome(false, "Audio service is unavailable.")
+
+        val (keyCode, label) = when (action.trim().lowercase(Locale.ROOT)) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY to "Resumed media playback."
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE to "Paused media playback."
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT to "Skipped to the next track."
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS to "Went to the previous track."
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP to "Stopped media playback."
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to "Toggled media playback."
+        }
+
+        return try {
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            SystemActionOutcome(true, label)
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't control media playback right now.")
+        }
+    }
+
+    fun executeGlobalAction(context: Context, action: String): SystemActionOutcome {
+        val service = TroitAccessibilityService.instance
+            ?: run {
+                openAccessibilitySettings(context)
+                return SystemActionOutcome(
+                    false,
+                    "Enable Troit Device Control in Accessibility Settings so I can press $action."
+                )
+            }
+
+        val success = service.performGlobal(action)
+        return if (success) {
+            SystemActionOutcome(true, "Executed ${action.replace('_', ' ')}.")
+        } else {
+            SystemActionOutcome(false, "This device doesn't support global action '$action'.")
+        }
+    }
+
+    fun openSettingsPage(context: Context, target: String): SystemActionOutcome {
+        val normalized = target.trim().lowercase(Locale.ROOT)
+        val action = when (normalized) {
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "wifi", "wi-fi", "wlan" -> Settings.ACTION_WIFI_SETTINGS
+            "internet", "connectivity" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+            } else {
+                Settings.ACTION_WIFI_SETTINGS
+            }
+            "data_usage", "data usage", "internet_usage" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Settings.ACTION_DATA_USAGE_SETTINGS
+            } else {
+                Settings.ACTION_WIRELESS_SETTINGS
+            }
+            "mobile_data", "cellular", "data", "sim" -> Settings.ACTION_DATA_ROAMING_SETTINGS
+            "hotspot", "tethering" -> Settings.ACTION_WIRELESS_SETTINGS
+            "airplane", "airplane_mode", "flight" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            "nfc" -> Settings.ACTION_NFC_SETTINGS
+            "display", "brightness", "dark_mode", "auto_rotate" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
+            "battery", "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
+            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "security", "privacy" -> Settings.ACTION_SECURITY_SETTINGS
+            "notification_history" -> "android.settings.NOTIFICATION_HISTORY"
+            "notifications", "dnd" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
+            "date", "time", "date_time" -> Settings.ACTION_DATE_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+
+        return try {
+            val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            context.startActivity(intent)
+            SystemActionOutcome(true, "Opening ${normalized.replace('_', ' ')} settings.")
+        } catch (_: Exception) {
+            val fallbackAction = if (normalized == "notification_history") {
+                Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
+            } else {
+                Settings.ACTION_SETTINGS
+            }
+            try {
+                context.startActivity(
+                    Intent(fallbackAction).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                )
+                SystemActionOutcome(true, "Opening ${normalized.replace('_', ' ')} settings.")
+            } catch (_: Exception) {
+                SystemActionOutcome(false, "I couldn't open Settings.")
+            }
+        }
+    }
+
+    fun countDeviceImages(context: Context): SystemActionOutcome {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (!hasPermission(context, perm)) {
+            return SystemActionOutcome(
+                false,
+                "Grant Photos & Images access in Apps so I can count the images on your mobile."
+            )
+        }
+        return try {
+            val count = context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID),
+                null,
+                null,
+                null
+            )?.use { it.count } ?: 0
+            SystemActionOutcome(true, "You have $count images on your phone.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't read the image count from storage.")
+        }
+    }
+
+    /**
+     * Toggles protected Android device settings (Bluetooth, Wi-Fi, Mobile Data, Hotspot,
+     * Airplane Mode, Auto-Rotate, Location, Battery Saver, Dark Mode) using direct OS APIs
+     * where allowed, or Accessibility-assisted Settings toggling with automatic return to Troit.
+     */
+    suspend fun toggleDeviceSetting(
+        context: Context,
+        settingName: String,
+        enabled: Boolean
+    ): SystemActionOutcome {
+        val setting = settingName.trim().lowercase(Locale.ROOT)
+        val stateWord = if (enabled) "on" else "off"
+
+        return when (setting) {
+            "flashlight", "torch" -> setFlashlight(context, enabled)
+            "dnd", "do_not_disturb" -> setDoNotDisturb(context, enabled)
+            "auto_rotate", "autorotate", "rotation" -> {
+                if (Settings.System.canWrite(context)) {
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.ACCELEROMETER_ROTATION,
+                        if (enabled) 1 else 0
+                    )
+                    SystemActionOutcome(true, "Auto-rotate turned $stateWord.")
+                } else {
+                    toggleViaAccessibility(
+                        context = context,
+                        settingLabel = "Auto-rotate",
+                        settingsAction = Settings.ACTION_DISPLAY_SETTINGS,
+                        candidateLabels = listOf("Auto-rotate screen", "Auto-rotate", "Portrait"),
+                        desiredEnabled = enabled,
+                        knownCurrentState = null,
+                        useQuickSettingsFallback = true
+                    )
+                }
+            }
+            "bluetooth" -> {
+                val knownState = readBluetoothEnabled(context)
+                if (knownState != null && knownState == enabled) {
+                    return SystemActionOutcome(true, "Bluetooth is already $stateWord.")
+                }
+                toggleViaAccessibility(
+                    context = context,
+                    settingLabel = "Bluetooth",
+                    settingsAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+                    candidateLabels = listOf("Bluetooth", "Use Bluetooth"),
+                    desiredEnabled = enabled,
+                    knownCurrentState = knownState,
+                    useQuickSettingsFallback = false
+                )
+            }
+            "wifi", "wi-fi", "wlan" -> {
+                val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val knownState = try {
+                    wifiManager?.isWifiEnabled
+                } catch (_: Exception) {
+                    null
+                }
+                if (knownState != null && knownState == enabled) {
+                    return SystemActionOutcome(true, "Wi-Fi is already $stateWord.")
+                }
+                @Suppress("DEPRECATION")
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && wifiManager != null) {
+                    if (wifiManager.setWifiEnabled(enabled)) {
+                        return SystemActionOutcome(true, "Wi-Fi turned $stateWord.")
+                    }
+                }
+                toggleViaAccessibility(
+                    context = context,
+                    settingLabel = "Wi-Fi",
+                    settingsAction = Settings.ACTION_WIFI_SETTINGS,
+                    candidateLabels = listOf("Wi-Fi", "WLAN", "Use Wi-Fi"),
+                    desiredEnabled = enabled,
+                    knownCurrentState = knownState,
+                    useQuickSettingsFallback = true
+                )
+            }
+            "mobile_data", "cellular", "data" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "Mobile data",
+                settingsAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    Settings.ACTION_DATA_USAGE_SETTINGS
+                } else {
+                    Settings.ACTION_WIRELESS_SETTINGS
+                },
+                candidateLabels = listOf("Mobile data", "Mobile network", "Cellular data"),
+                desiredEnabled = enabled,
+                knownCurrentState = null,
+                useQuickSettingsFallback = true,
+                preferQuickSettingsFirst = true
+            )
+            "airplane", "airplane_mode" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "Airplane mode",
+                settingsAction = Settings.ACTION_AIRPLANE_MODE_SETTINGS,
+                candidateLabels = listOf("Airplane mode", "Flight mode"),
+                desiredEnabled = enabled,
+                knownCurrentState = readGlobalBool(context, Settings.Global.AIRPLANE_MODE_ON),
+                useQuickSettingsFallback = true
+            )
+            "hotspot" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "Hotspot",
+                settingsAction = Settings.ACTION_WIRELESS_SETTINGS,
+                candidateLabels = listOf("Personal hotspot", "Wi-Fi hotspot", "Hotspot"),
+                desiredEnabled = enabled,
+                knownCurrentState = null,
+                useQuickSettingsFallback = true,
+                preferQuickSettingsFirst = true
+            )
+            "location", "gps" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "Location",
+                settingsAction = Settings.ACTION_LOCATION_SOURCE_SETTINGS,
+                candidateLabels = listOf("Use location", "Location", "Location access"),
+                desiredEnabled = enabled,
+                knownCurrentState = null,
+                useQuickSettingsFallback = false
+            )
+            "battery_saver", "power_saving" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "Battery Saver",
+                settingsAction = Settings.ACTION_BATTERY_SAVER_SETTINGS,
+                candidateLabels = listOf("Use Battery Saver", "Battery Saver", "Power saving mode", "Super power-saving"),
+                desiredEnabled = enabled,
+                knownCurrentState = null,
+                useQuickSettingsFallback = true
+            )
+            "dark_mode", "dark_theme" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "Dark mode",
+                settingsAction = Settings.ACTION_DISPLAY_SETTINGS,
+                candidateLabels = listOf("Dark theme", "Dark mode"),
+                desiredEnabled = enabled,
+                knownCurrentState = null,
+                useQuickSettingsFallback = true
+            )
+            "nfc" -> toggleViaAccessibility(
+                context = context,
+                settingLabel = "NFC",
+                settingsAction = Settings.ACTION_NFC_SETTINGS,
+                candidateLabels = listOf("NFC", "Use NFC"),
+                desiredEnabled = enabled,
+                knownCurrentState = null,
+                useQuickSettingsFallback = true
+            )
+            else -> openSettingsPage(context, setting)
+        }
+    }
+
+    private suspend fun toggleViaAccessibility(
+        context: Context,
+        settingLabel: String,
+        settingsAction: String,
+        candidateLabels: List<String>,
+        desiredEnabled: Boolean,
+        knownCurrentState: Boolean?,
+        useQuickSettingsFallback: Boolean,
+        preferQuickSettingsFirst: Boolean = false
+    ): SystemActionOutcome {
+        val stateWord = if (desiredEnabled) "on" else "off"
+        val service = TroitAccessibilityService.instance
+
+        if (service == null) {
+            openSettingsPageFallbackIntent(context, settingsAction)
+            return SystemActionOutcome(
+                true,
+                "Opened $settingLabel settings. Enable Troit Device Control in Apps to let me toggle it automatically."
+            )
+        }
+
+        if (preferQuickSettingsFirst && useQuickSettingsFallback) {
+            service.performGlobal("quick_settings")
+            delay(420L)
+            val qsResult = service.findAndToggleSetting(
+                candidateLabels = candidateLabels,
+                desiredEnabled = desiredEnabled,
+                timeoutMs = 1800L,
+                knownCurrentState = knownCurrentState,
+                allowUncertainClick = false
+            )
+            service.performGlobal("back")
+            if (qsResult.status == ToggleAttemptStatus.ALREADY_IN_DESIRED_STATE) {
+                return SystemActionOutcome(true, "$settingLabel is already $stateWord.")
+            }
+            if (qsResult.status == ToggleAttemptStatus.TOGGLED) {
+                return SystemActionOutcome(true, "$settingLabel turned $stateWord.")
+            }
+        }
+
+        if (!openSettingsPageFallbackIntent(context, settingsAction)) {
+            return SystemActionOutcome(false, "I couldn't open $settingLabel settings.")
+        }
+
+        val result = service.findAndToggleSetting(
+            candidateLabels = candidateLabels,
+            desiredEnabled = desiredEnabled,
+            timeoutMs = 3400L,
+            knownCurrentState = knownCurrentState,
+            allowUncertainClick = knownCurrentState != null
+        )
+
+        // Returning by intent rather than "back": a back press from a Settings sub-page
+        // often lands on the launcher instead of Troit.
+        if (result.status == ToggleAttemptStatus.ALREADY_IN_DESIRED_STATE) {
+            delay(180L)
+            returnToTroit(context)
+            return SystemActionOutcome(true, "$settingLabel is already $stateWord.")
+        }
+        if (result.status == ToggleAttemptStatus.TOGGLED) {
+            delay(250L)
+            returnToTroit(context)
+            return SystemActionOutcome(true, "$settingLabel turned $stateWord.")
+        }
+
+        if (useQuickSettingsFallback && !preferQuickSettingsFirst) {
+            service.performGlobal("back")
+            delay(200L)
+            service.performGlobal("quick_settings")
+            delay(420L)
+            val qsResult = service.findAndToggleSetting(
+                candidateLabels = candidateLabels,
+                desiredEnabled = desiredEnabled,
+                timeoutMs = 1800L,
+                knownCurrentState = knownCurrentState,
+                allowUncertainClick = false
+            )
+            service.performGlobal("back")
+            if (qsResult.status == ToggleAttemptStatus.ALREADY_IN_DESIRED_STATE) {
+                return SystemActionOutcome(true, "$settingLabel is already $stateWord.")
+            }
+            if (qsResult.status == ToggleAttemptStatus.TOGGLED) {
+                return SystemActionOutcome(true, "$settingLabel turned $stateWord.")
+            }
+        }
+
+        return SystemActionOutcome(
+            true,
+            "Opened $settingLabel settings, but couldn't match the toggle automatically."
+        )
+    }
+
+    private fun openSettingsPageFallbackIntent(context: Context, action: String): Boolean {
+        return try {
+            val intent = Intent(action).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readBluetoothEnabled(context: Context): Boolean? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                !hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+            ) {
+                return null
+            }
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bm?.adapter?.isEnabled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readGlobalBool(context: Context, key: String): Boolean? {
+        return try {
+            Settings.Global.getInt(context.contentResolver, key, 0) == 1
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    fun openWriteSettingsPermission(context: Context) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun openNotificationPolicySettings(context: Context) {
+        try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun formatTime(hour24: Int, minute: Int): String {
+        val period = if (hour24 < 12) "AM" else "PM"
+        val hour12 = when {
+            hour24 == 0 -> 12
+            hour24 > 12 -> hour24 - 12
+            else -> hour24
+        }
+        return String.format(Locale.US, "%d:%02d %s", hour12, minute, period)
+    }
+
+    private fun formatDuration(totalSeconds: Int): String {
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return buildList {
+            if (hours > 0) add("$hours ${if (hours == 1) "hour" else "hours"}")
+            if (minutes > 0) add("$minutes ${if (minutes == 1) "minute" else "minutes"}")
+            if (seconds > 0 || isEmpty()) add("$seconds ${if (seconds == 1) "second" else "seconds"}")
+        }.joinToString(" ")
+    }
+}

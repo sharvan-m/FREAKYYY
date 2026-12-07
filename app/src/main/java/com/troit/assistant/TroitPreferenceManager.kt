@@ -15,6 +15,51 @@ class TroitPreferenceManager(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    companion object {
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_BACKUP_AI_KEY = "backup_ai_api_key"
+    }
+
+    /** Returns the user-saved API key, falling back to local.properties BuildConfig if set. */
+    fun getGeminiApiKey(): String {
+        val stored = preferences.getString(KEY_GEMINI_API_KEY, null)?.trim().orEmpty()
+        return stored.ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
+    }
+
+    fun hasCustomGeminiApiKey(): Boolean {
+        return !preferences.getString(KEY_GEMINI_API_KEY, null).isNullOrBlank()
+    }
+
+    fun setGeminiApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        preferences.edit().apply {
+            if (trimmed.isEmpty()) {
+                remove(KEY_GEMINI_API_KEY)
+            } else {
+                putString(KEY_GEMINI_API_KEY, trimmed)
+            }
+        }.apply()
+    }
+
+    fun clearGeminiApiKey() {
+        preferences.edit().remove(KEY_GEMINI_API_KEY).apply()
+    }
+
+    fun getBackupAiKey(): String {
+        return preferences.getString(KEY_BACKUP_AI_KEY, null)?.trim().orEmpty()
+    }
+
+    fun setBackupAiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        preferences.edit().apply {
+            if (trimmed.isEmpty()) remove(KEY_BACKUP_AI_KEY) else putString(KEY_BACKUP_AI_KEY, trimmed)
+        }.apply()
+    }
+
+    fun clearBackupAiKey() {
+        preferences.edit().remove(KEY_BACKUP_AI_KEY).apply()
+    }
+
     // Save the user's preferred app
     fun setPreferredApp(category: String, app: TroitApp) {
         preferences.edit()

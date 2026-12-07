@@ -59,43 +59,9 @@ class TroitAppMatcher(
         )
     )
 
-    private val actionWords = listOf(
-        "open pannunga please",
-        "open pannunga",
-        "launch pannunga",
-        "start pannunga",
-        "open pannu",
-        "launch pannu",
-        "start pannu",
-        "pannunga",
-        "pannuda",
-        "pannu",
-        "thiranthu vidu",
-        "thiranthu",
-        "launch",
-        "start",
-        "open",
-        "show me",
-        "go to",
-        "run"
-    ).sortedByDescending { it.length }
-
-    private val removableWords = listOf(
-        "my",
-        "the",
-        "default",
-        "preferred",
-        "app",
-        "application",
-        "please",
-        "ah",
-        "a",
-        "va"
-    )
-
     fun match(input: String): AppMatchResult {
 
-        val query = normalizeQuery(input)
+        val query = TroitCommandHandler.normalizeAppQuery(input)
 
         if (query.isBlank()) {
             return notFound(
@@ -212,75 +178,6 @@ class TroitAppMatcher(
 
             else -> multipleMatches(partialMatches)
         }
-    }
-
-    private fun normalizeQuery(input: String): String {
-
-        var query = input
-            .lowercase()
-            .trim()
-            .replace(Regex("[.!?,]+"), " ")
-            .replace(Regex("\\s+"), " ")
-
-        // Remove wake words
-        listOf(
-            "hey troit",
-            "hi troit",
-            "hello troit",
-            "troit"
-        ).forEach { phrase ->
-
-            if (query.startsWith("$phrase ")) {
-                query = query.removePrefix(phrase).trim()
-            }
-        }
-
-        // Remove opening actions from the beginning
-        listOf(
-            "open up",
-            "show me",
-            "could you",
-            "can you",
-            "launch",
-            "start",
-            "open",
-            "go to",
-            "run"
-        ).forEach { phrase ->
-
-            if (query.startsWith("$phrase ")) {
-                query = query.removePrefix(phrase).trim()
-                return@forEach
-            }
-        }
-
-        // Remove Tanglish and English actions from the end
-        var changed = true
-
-        while (changed) {
-            changed = false
-
-            val suffix = actionWords.firstOrNull { word ->
-                query == word || query.endsWith(" $word")
-            }
-
-            if (suffix != null) {
-                query = query.removeSuffix(suffix).trim()
-                changed = true
-            }
-        }
-
-        // Remove unnecessary conversational words
-        removableWords.forEach { word ->
-            query = query.replace(
-                Regex("""\b${Regex.escape(word)}\b"""),
-                " "
-            )
-        }
-
-        return query
-            .replace(Regex("\\s+"), " ")
-            .trim()
     }
 
     private fun multipleMatches(
