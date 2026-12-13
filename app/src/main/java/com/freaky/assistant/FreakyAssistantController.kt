@@ -91,6 +91,7 @@ class FreakyAssistantController(
     var onExternalAction: (() -> Unit)? = null
 
     private var activeJob: Job? = null
+    private var answerRetries = 0
     private var nextMessageId = 1L
     private var aiTitled = false
     private var listenAfterPermission = false
@@ -110,7 +111,13 @@ class FreakyAssistantController(
         onError = { error ->
             onMain {
                 stopMicState()
-                hint = error
+                // Waiting for a yes/no and the mic missed it: listen once more instead of giving up.
+                if (pending != null && answerRetries < 1) {
+                    answerRetries++
+                    mainHandler.postDelayed({ if (pending != null) startListening() }, 250L)
+                } else {
+                    hint = error
+                }
             }
         },
         onLevel = { level -> micLevel = level },
@@ -218,6 +225,7 @@ class FreakyAssistantController(
         val needsScreen = command.type == FreakyCommandType.UI_TASK ||
             command.type == FreakyCommandType.WHATSAPP_SELF ||
             command.type == FreakyCommandType.SCREEN_RECORD ||
+            command.type == FreakyCommandType.READ_APP_UNREAD ||
             (command.type == FreakyCommandType.GLOBAL_ACTION && command.target == "screenshot")
         if (needsScreen && FreakySafety.confirmationFor(command) == null) {
             onExternalAction?.invoke()
@@ -250,12 +258,16 @@ class FreakyAssistantController(
                         speech = parts.second
                     }
                 }
+                if (FreakyLanguage.looksThanglish(speech)) {
+                    FreakyGeminiClient.toTamilScript(speech, apiKey, backupKey)?.let { speech = it }
+                }
                 respond(display, isError = isError, spoken = spokenFor(command, speech))
                 // Another app is now in front (opened, dialing, camera...): step aside so it is visible.
                 if (!isError && command.type in externalTypes) onExternalAction?.invoke()
             }
             is FreakyExecutionOutcome.NeedsChoice -> {
                 pending = outcome.pending
+                answerRetries = 0
                 var (display, speech) = outcome.pending.question to outcome.pending.question
                 if (FreakyLanguage.needsLocalizing) {
                     FreakyGeminiClient.localize(display, apiKey, backupKey)?.let { localized ->
@@ -264,7 +276,9 @@ class FreakyAssistantController(
                         speech = parts.second
                     }
                 }
-                respond(display, listenAfter = true, spoken = speech)
+                // Speak only the actual question so the mic opens quickly for the answer.
+                val shortSpeech = speech.split(Regex("(?<=[.!?])\\s+")).lastOrNull { it.isNotBlank() } ?: speech
+                respond(display, listenAfter = true, spoken = shortSpeech)
             }
         }
     }
@@ -483,6 +497,7 @@ class FreakyAssistantController(
             }
             respond(question, listenAfter = true)
         }
+        answerRetries = 0
         return try {
             answer.await()
         } finally {
@@ -499,7 +514,8 @@ class FreakyAssistantController(
     private fun spokenFor(command: FreakyCommand, message: String): String {
         val informational = command.type in setOf(
             FreakyCommandType.CHAT, FreakyCommandType.WEB_ANSWER, FreakyCommandType.MEMORY_RECALL,
-            FreakyCommandType.READ_NOTIFICATIONS, FreakyCommandType.WIFI_INFO, FreakyCommandType.MEDIA_COUNT
+            FreakyCommandType.READ_NOTIFICATIONS, FreakyCommandType.WIFI_INFO, FreakyCommandType.MEDIA_COUNT,
+            FreakyCommandType.READ_APP_UNREAD
         )
         if (informational) return message
         val first = message.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { message }

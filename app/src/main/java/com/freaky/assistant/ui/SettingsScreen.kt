@@ -282,6 +282,11 @@ fun FreakySettingsScreen(
                             Spacer(Modifier.height(22.dp))
                         }
 
+                        if (visible("voice", "speak", "jarvis", "tamil")) {
+                            VoiceSection()
+                            Spacer(Modifier.height(22.dp))
+                        }
+
                         val showAssistant = visible("assistant", "power button", "default")
                         val showWake = visible("hey freaky", "wake word", "listen", "voice")
                         val showShizuku = visible("shizuku", "off-screen", "background", "automation")
@@ -536,15 +541,7 @@ private fun StatusOrAction(on: Boolean, actionLabel: String, onAction: () -> Uni
                 Text("On", color = FreakyColors.Success, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         } else {
-            Box(
-                Modifier
-                    .pressable(onClick = onAction)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(FreakyColors.AccentBrush)
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Text(actionLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
+            FreakyButton(actionLabel, FreakyButtonStyle.Primary, onClick = onAction)
         }
     }
 }
@@ -617,8 +614,8 @@ private fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: (
                 SecretField(input, { input = it; note = null }, "Paste key (AIza…)")
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallPill(if (busy) "Checking…" else "Verify & save", Color.White, FreakyColors.Blue, FreakyColors.Blue) {
-                        if (busy || input.isBlank()) return@SmallPill
+                    FreakyButton(if (busy) "Checking…" else "Verify & save", FreakyButtonStyle.Primary) {
+                        if (busy || input.isBlank()) return@FreakyButton
                         busy = true
                         scope.launch {
                             val (ok, msg) = FreakyGeminiClient.verifyApiKey(input.trim())
@@ -632,8 +629,8 @@ private fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: (
                         }
                     }
                     if (active.isNotBlank()) {
-                        SmallPill("Test", FreakyColors.TextPrimary, FreakyColors.Glass, FreakyColors.Stroke) {
-                            if (busy) return@SmallPill
+                        FreakyButton("Test", FreakyButtonStyle.Secondary) {
+                            if (busy) return@FreakyButton
                             busy = true
                             scope.launch {
                                 val (ok, msg) = FreakyGeminiClient.verifyApiKey(active)
@@ -643,7 +640,7 @@ private fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: (
                         }
                     }
                     if (custom) {
-                        SmallPill("Remove", FreakyColors.Danger, FreakyColors.Glass, FreakyColors.Danger.copy(alpha = 0.4f)) {
+                        FreakyButton("Remove", FreakyButtonStyle.Danger) {
                             prefs.clearGeminiApiKey()
                             onChanged()
                             note = "Key removed." to false
@@ -692,14 +689,14 @@ private fun BackupKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged
                 SecretField(input, { input = it }, "Groq (gsk_…) or 2nd Gemini key")
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallPill("Save", Color.White, FreakyColors.Blue, FreakyColors.Blue) {
-                        if (input.isBlank()) return@SmallPill
+                    FreakyButton("Save", FreakyButtonStyle.Primary) {
+                        if (input.isBlank()) return@FreakyButton
                         prefs.setBackupAiKey(input)
                         input = ""
                         onChanged()
                     }
                     if (active.isNotBlank()) {
-                        SmallPill("Remove", FreakyColors.Danger, FreakyColors.Glass, FreakyColors.Danger.copy(alpha = 0.4f)) {
+                        FreakyButton("Remove", FreakyButtonStyle.Danger) {
                             prefs.clearBackupAiKey()
                             onChanged()
                         }
@@ -793,7 +790,7 @@ private fun AppPickerPage(
                 Text("Choose the app Freaky opens", color = FreakyColors.TextSecondary, fontSize = 12.sp)
             }
             if (selected != null) {
-                SmallPill("Reset", FreakyColors.TextPrimary, FreakyColors.Glass, FreakyColors.Stroke) { onPick(null) }
+                FreakyButton("Reset", FreakyButtonStyle.Secondary) { onPick(null) }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -843,5 +840,102 @@ private fun PickerRow(app: FreakyApp, appManager: FreakyAppManager, selected: Bo
                 FreakyIconView(FreakyIcon.Check, Color.White, 14.dp)
             }
         }
+    }
+}
+
+@Composable
+private fun VoiceSection() {
+    val context = LocalContext.current
+    val speaker = remember { com.freaky.assistant.FreakySpeaker(context) }
+    DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
+    var options by remember { mutableStateOf<List<com.freaky.assistant.FreakyVoices.Option>>(emptyList()) }
+    var tamilMissing by remember { mutableStateOf(false) }
+    var selectedEn by remember { mutableStateOf<String?>(null) }
+    var selectedTa by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        repeat(40) {
+            val engine = speaker.engine
+            if (engine != null) {
+                options = com.freaky.assistant.FreakyVoices.options(engine)
+                tamilMissing = !com.freaky.assistant.FreakyVoices.tamilAvailable(engine)
+                selectedEn = com.freaky.assistant.FreakyVoices.chosen(context, engine, tamil = false)?.name
+                selectedTa = com.freaky.assistant.FreakyVoices.chosen(context, engine, tamil = true)?.name
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(150)
+        }
+    }
+
+    SectionLabel("Voice")
+    SettingsGroup {
+        if (options.isEmpty()) {
+            Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { ThinkingDots() }
+        }
+        val english = options.filter { !it.tamil }
+        val tamil = options.filter { it.tamil }
+        english.forEachIndexed { i, opt ->
+            if (i > 0) GroupDivider()
+            VoiceRow(opt.label, opt.voice.name == selectedEn,
+                onPreview = { speaker.preview(opt.voice, "Hello, I'm Freaky. Everything is under control. How can I help you?") },
+                onSelect = {
+                    com.freaky.assistant.FreakyVoices.save(context, opt.voice, tamil = false)
+                    selectedEn = opt.voice.name
+                    speaker.preview(opt.voice, "Voice selected.")
+                })
+        }
+        if (tamil.isNotEmpty()) {
+            GroupDivider()
+            tamil.forEachIndexed { i, opt ->
+                if (i > 0) GroupDivider()
+                VoiceRow(opt.label, opt.voice.name == selectedTa,
+                    onPreview = { speaker.preview(opt.voice, "வணக்கம், நான் Freaky. உங்களுக்கு என்ன உதவி வேணும்?") },
+                    onSelect = {
+                        com.freaky.assistant.FreakyVoices.save(context, opt.voice, tamil = true)
+                        selectedTa = opt.voice.name
+                        speaker.preview(opt.voice, "சரி, இந்த குரல் தான்.")
+                    })
+            }
+        }
+        if (tamilMissing && options.isNotEmpty()) {
+            GroupDivider()
+            SettingsRow(
+                icon = FreakyIcon.Mic,
+                title = "Tamil voice",
+                subtitle = "Not installed - Tamil and Thanglish will sound unnatural",
+                trailing = {
+                    FreakyButton("Install", FreakyButtonStyle.Primary) {
+                        try {
+                            context.startActivity(
+                                android.content.Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceRow(label: String, selected: Boolean, onPreview: () -> Unit, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().pressable(onClick = onSelect).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (selected) FreakyColors.AccentBrush else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                .border(1.5.dp, if (selected) Color.Transparent else FreakyColors.StrokeStrong, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) FreakyIconView(FreakyIcon.Check, Color.White, 12.dp)
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        FreakyButton("Play", FreakyButtonStyle.Secondary, onClick = onPreview)
     }
 }

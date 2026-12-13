@@ -67,6 +67,22 @@ object FreakyLanguage {
 
     fun hasTamilScript(text: String): Boolean = text.any { it in '஀'..'௿' }
 
+
+    private val thanglishWords = setOf(
+        "da", "di", "dei", "machi", "enna", "epdi", "eppadi", "irukku", "iruku", "irukken", "pannu", "pannunga",
+        "panren", "pannalam", "sari", "seri", "illa", "illai", "venum", "vendam", "vanakkam", "nanri", "romba",
+        "konjam", "naan", "nee", "neenga", "unga", "enga", "inga", "anga", "ippo", "appo", "aana", "aama",
+        "theriyum", "theriyala", "solren", "sollu", "vaa", "po", "ponga", "vanga", "saptiya", "kekkura",
+        "mudinjuthu", "vechiten", "ku", "la", "nu", "thaan", "dhaan", "paaru", "paakalam", "okva"
+    )
+
+    /** Romanised Tamil (Thanglish) reply with no Tamil script - needs converting for the Tamil voice. */
+    fun looksThanglish(text: String): Boolean {
+        if (hasTamilScript(text)) return false
+        val words = text.lowercase().split(Regex("[^a-z]+")).filter { it.isNotBlank() }
+        return words.count { it in thanglishWords } >= 2
+    }
+
     /** Splits "display @@SPEECH@@ speech" into its parts. */
     fun split(text: String): Pair<String, String> {
         val i = text.indexOf(SPEECH_MARKER)

@@ -139,4 +139,27 @@ class FreakyChoiceTest {
         assertTrue(FreakyChoiceResolver.resolve("சரி", confirm)?.action is FreakyChoiceAction.Run)
         assertTrue(FreakyChoiceResolver.resolve("வேண்டாம்", confirm)?.action is FreakyChoiceAction.Cancel)
     }
+
+    @Test
+    fun detectsUnreadSummaryRequests() {
+        val a = FreakyCommandHandler.detectCommand("open messages app and tell me summary of unread messages")
+        assertEquals(FreakyCommandType.READ_APP_UNREAD, a.type)
+        assertEquals("messages", a.appName)
+        val b = FreakyCommandHandler.detectCommand("summarise my unread whatsapp chats")
+        assertEquals(FreakyCommandType.READ_APP_UNREAD, b.type)
+        assertEquals("whatsapp", b.appName)
+    }
+
+    @Test
+    fun harmlessSearchDoesNotAsk() {
+        val cmd = FreakyCommand(FreakyCommandType.UI_TASK, message = "Open Android Settings, tap 'Search settings', type 'system update', and open the best matching result.")
+        assertNull(FreakySafety.confirmationFor(cmd))
+        assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "report this account on instagram")))
+    }
+
+    @Test
+    fun thanglishDetection() {
+        assertTrue(FreakyLanguage.looksThanglish("Sari da, alarm 6 mani ku vechiten"))
+        assertTrue(!FreakyLanguage.looksThanglish("The weather today is sunny and warm."))
+    }
 }

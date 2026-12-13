@@ -29,6 +29,7 @@ enum class FreakyCommandType {
     SMS,
     WHATSAPP_SELF,
     SCREEN_RECORD,
+    READ_APP_UNREAD,
     READ_NOTIFICATIONS,
     REPLY_NOTIFICATION,
     WAKE_WORD,
@@ -185,6 +186,7 @@ object FreakyCommandHandler {
 
         // "open my account in whatsapp" -> the user's own "(You)" chat, not the app's home screen.
         detectWhatsAppSelf(cleaned)?.let { return it }
+        detectUnreadInApp(cleaned)?.let { return it }
 
         // Fast direct YouTube app search (handles both "song in youtube" and "open youtube and search ...")
         detectYouTubeSearch(cleaned)?.let { return it }
@@ -610,6 +612,24 @@ object FreakyCommandHandler {
         )
     }
 
+    /** "open messages and tell me a summary of unread messages", "summarise my unread whatsapp chats" */
+    private fun detectUnreadInApp(cleaned: String): FreakyCommand? {
+        val app = Regex("""\b(whats\s*app|google\s+messages|messages|message\s+app|sms|telegram|instagram|signal)\b""")
+            .find(cleaned)?.groupValues?.get(1) ?: return null
+        val unread = Regex("""\b(unread|new|latest|recent)\b""").containsMatchIn(cleaned)
+        val ask = Regex("""\b(summary|summari[sz]e|summarise|read|tell|check|what|who|any)\b""").containsMatchIn(cleaned)
+        if (!unread || !ask) return null
+        // Plain "read my unread messages" stays the quick background notification read;
+        // only an explicit app ("open messages", "messages app", "Google Messages") opens it.
+        if (app == "messages" && !Regex("""\b(open|app|google)\b""").containsMatchIn(cleaned)) return null
+        val normalized = when {
+            app.startsWith("whats") -> "whatsapp"
+            app == "sms" || app.contains("message") -> "messages"
+            else -> app
+        }
+        return FreakyCommand(type = FreakyCommandType.READ_APP_UNREAD, appName = normalized, reply = "Checking your unread chats.")
+    }
+
     private fun detectScreenRecord(cleaned: String): FreakyCommand? {
         val mentions = Regex("""\b(screen\s*record(?:ing|er)?|record\s+(?:my\s+|the\s+)?screen)\b""").containsMatchIn(cleaned)
         if (!mentions) return null
@@ -677,7 +697,7 @@ object FreakyCommandHandler {
                 return FreakyCommand(
                     type = FreakyCommandType.UI_TASK,
                     appName = "settings",
-                    message = "Open Android Settings, tap 'Search settings', type '$query', and open or report the matching result."
+                    message = "Open Android Settings, tap 'Search settings', type '$query', and open the best matching result."
                 )
             }
         }
@@ -690,7 +710,7 @@ object FreakyCommandHandler {
                 return FreakyCommand(
                     type = FreakyCommandType.UI_TASK,
                     appName = "settings",
-                    message = "Open Android Settings, tap 'Search settings', type '$query', and open or report the matching result."
+                    message = "Open Android Settings, tap 'Search settings', type '$query', and open the best matching result."
                 )
             }
         }

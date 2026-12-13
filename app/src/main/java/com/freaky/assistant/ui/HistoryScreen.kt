@@ -240,8 +240,8 @@ private fun ConversationCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Delete this chat?", color = FreakyColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                SmallPill("Cancel", FreakyColors.TextPrimary, FreakyColors.Glass, FreakyColors.Stroke, onCancelDelete)
-                SmallPill("Delete", Color.White, FreakyColors.Danger.copy(alpha = 0.85f), FreakyColors.Danger, onConfirmDelete)
+                FreakyButton("Cancel", FreakyButtonStyle.Secondary, onClick = onCancelDelete)
+                FreakyButton("Delete", FreakyButtonStyle.Danger, onClick = onConfirmDelete)
             }
         }
     }

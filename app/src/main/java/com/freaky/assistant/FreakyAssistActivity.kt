@@ -409,12 +409,7 @@ fun FreakyAssistOverlay(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Box(
-                                        Modifier.pressable { controller.stop() }.clip(RoundedCornerShape(999.dp))
-                                            .background(FreakyColors.Danger.copy(alpha = 0.16f))
-                                            .border(1.dp, FreakyColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) { Text("Stop", color = Color(0xFFFFB3BC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    com.freaky.assistant.ui.FreakyButton("Stop", com.freaky.assistant.ui.FreakyButtonStyle.Danger) { controller.stop() }
                                 }
                                 state.isNotBlank() -> Text(
                                     state,

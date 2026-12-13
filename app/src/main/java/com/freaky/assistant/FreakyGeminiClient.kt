@@ -124,7 +124,7 @@ If asked who or what you are, say you are Freaky, an Android assistant. Never co
 Understand English and Tanglish (Tamil written in Latin script, e.g., "alarm vei", "torch podu", "open pannu", "bluetooth off pannu", "call pannu").
 Always reply ONLY with a single valid JSON object matching this schema:
 {
-  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "SCREEN_RECORD" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
+  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "SCREEN_RECORD" | "READ_APP_UNREAD" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
   "appName": string (for OPEN_APP, or browser app for WEB_SEARCH like "brave"/"chrome", or starting app for UI_TASK),
   "target": string (for DEVICE_TOGGLE: "bluetooth"|"wifi"|"mobile_data"|"hotspot"|"airplane_mode"|"auto_rotate"|"location"|"battery_saver"|"dark_mode"|"extra_dim"|"nfc"; for VOLUME stream: "media"|"ring"|"alarm"|"notification"|"call"; for RINGER_MODE: "normal"|"vibrate"|"silent"; for GLOBAL_ACTION: "back"|"home"|"recents"|"notifications"|"quick_settings"|"screenshot"|"lock_screen"|"power_dialog"; for OPEN_SETTINGS: "bluetooth"|"wifi"|"data_usage"|"notification_history"|"nfc"|"display"|"extra_dim"|"sound"|"battery"|"location"|"apps"|"storage"|"accessibility"|"security"|"general"; for WEB_SEARCH: full URL like "https://www.youtube.com" or search query; for EMAIL: recipient email; else ""),
   "operation": string (for VOLUME: "up"|"down"|"set"|"mute"|"unmute"|"max"; for BRIGHTNESS: "up"|"down"|"set"|"auto"|"max"|"min"; for MEDIA: "play_pause"|"play"|"pause"|"next"|"previous"|"stop"; else ""),
@@ -142,6 +142,7 @@ Always reply ONLY with a single valid JSON object matching this schema:
 }
 What you can do on this phone (answer "what can you do" from this list): open any app, call or text contacts (you ask which person when a name matches several), read and reply to notifications, open the user's own WhatsApp chat, alarms and timers, flashlight, Wi-Fi/Bluetooth/data/hotspot/airplane/rotation/location/battery-saver/dark-mode/NFC toggles, volume, brightness, DND and ringer, media controls, screenshots and navigation, Settings pages, web and YouTube search, live answers via web search, QR scanning, camera, email and calendar, photo counts, remembering facts about the user, learning app tricks, and multi-step automation inside any app (UI_TASK).
 Rules:
+- To open a chat app and summarise its unread chats ("open messages and tell me a summary of unread messages", "what are my unread whatsapp chats"), use "READ_APP_UNREAD" with "appName" = the app (e.g. "whatsapp", "messages").
 - For starting or stopping the phone's screen recorder, use "SCREEN_RECORD" with "enabled": true to start, false to stop. For a screenshot use GLOBAL_ACTION "screenshot".
 - For "open my account/chat in WhatsApp", "message myself on WhatsApp" or "my own WhatsApp chat" with nothing to send, use "WHATSAPP_SELF". To SEND something to their own WhatsApp, use "UI_TASK" and say in "message" that the target is the chat named "(You)" / "Message yourself".
 - Freaky itself asks the user before anything sensitive (sending, posting, deleting, paying, account changes), so still route those requests normally; never refuse them.
@@ -194,7 +195,7 @@ Reply ONLY with a single valid JSON object:
   "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
 }
 Rules:
-- When you return "done", "reason" is a SHORT past-tense confirmation of what happened (max 8 words), e.g. "Switched to sharvan.m.", "Opened Wi-Fi settings.", "Found 3 unread chats." Never a long explanation.
+- When you return "done", "reason" is ONE short plain sentence for the user (max 12 words). If the goal was to check, find, read or tell something, the reason must state the ANSWER you found on screen (e.g. "You're on the latest version, no update available.", "Battery is at 64%."). Otherwise a short past-tense confirmation ("Switched to sharvan.m."). Never mention steps, clicks or screens.
 - GOAL CHECK FIRST, EVERY STEP: before choosing any action, look at the current screen and ask "is the user's goal already achieved here?". If yes, set "goalMet": true and "action": "done" with a one-line confirmation. Never take another action after the goal is met.
 - DO EXACTLY WHAT WAS ASKED, NOTHING MORE: never open posts, reels, stories, feeds, DMs, profiles, notifications or settings that the goal did not ask for, and never "explore" after finishing.
 - ACCOUNT SWITCHING (Instagram, YouTube, Gmail, etc.): open the account switcher, tap the requested account, then as soon as the app shows that account's username/name as the active account, return done. Do not tap anything else.
@@ -712,6 +713,43 @@ Rules:
                 executeBackupProvider(backupApiKey, payload, FreakyLanguage.proseRule(), prompt, jsonMode = false)
             }
             (outcome as? HttpOutcome.Success)?.text?.trim()?.trim('"')?.takeIf { it.isNotBlank() }
+        }
+
+    /** Summarises the unread conversations visible on a chat app's chat-list screen. */
+    suspend fun summarizeChatList(appName: String, screenText: String, apiKey: String, backupApiKey: String = ""): String? =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank() && backupApiKey.isBlank()) return@withContext null
+            val prompt = "Below is the text read from the chat list screen of $appName on the user's phone. " +
+                "Tell the user, in 1-4 short natural sentences, about their UNREAD conversations only " +
+                "(rows marked unread or with an unread count): who messaged and the gist of the latest message. " +
+                "Group similar ones. If nothing is unread, say they have no unread messages. " +
+                "Do not mention the screen, rows or UI.\n\n${screenText.take(6000)}"
+            val payload = buildProseAnswerPayload(prompt, withGoogleSearch = false)
+            val outcome = if (apiKey.isNotBlank()) {
+                executeWithFailover(apiKey, backupApiKey, payload, "Summarise unread chats briefly.", prompt)
+            } else {
+                executeBackupProvider(backupApiKey, payload, "Summarise unread chats briefly.", prompt, jsonMode = false)
+            }
+            (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
+        }
+
+    /** Writes Thanglish (romanised Tamil) in Tamil script so the Tamil voice can read it naturally. */
+    suspend fun toTamilScript(text: String, apiKey: String, backupApiKey: String = ""): String? =
+        withContext(Dispatchers.IO) {
+            if ((apiKey.isBlank() && backupApiKey.isBlank()) || text.isBlank()) return@withContext null
+            val prompt = "Rewrite this exactly in Tamil script, word for word, keeping English words as they are " +
+                "pronounced (in Tamil letters). Output only the result:\n$text"
+            val payload = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                .put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 512))
+                .toString()
+            val outcome = if (apiKey.isNotBlank()) {
+                executeWithFailover(apiKey, backupApiKey, payload, "Transliterate to Tamil script.", prompt)
+            } else {
+                executeBackupProvider(backupApiKey, payload, "Transliterate to Tamil script.", prompt, jsonMode = false)
+            }
+            (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { FreakyLanguage.hasTamilScript(it) }
         }
 
     suspend fun summarizeConversationTitle(
@@ -1357,6 +1395,11 @@ Rules:
                     type = FreakyCommandType.CALL,
                     phoneNumber = obj.optString("phoneNumber", "").trim(),
                     contactQuery = obj.optString("contactQuery", "").trim(),
+                    reply = reply
+                )
+                "READ_APP_UNREAD" -> FreakyCommand(
+                    type = FreakyCommandType.READ_APP_UNREAD,
+                    appName = obj.optString("appName", "").trim().ifBlank { "messages" },
                     reply = reply
                 )
                 "SCREEN_RECORD" -> FreakyCommand(

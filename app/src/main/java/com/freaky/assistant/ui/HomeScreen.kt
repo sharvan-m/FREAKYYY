@@ -159,20 +159,18 @@ fun FreakyHomeScreen(
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
+                // A quiet status chip, not a banner.
                 Row(
                     Modifier
-                        .widthIn(max = 760.dp)
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(FreakyColors.Warning.copy(alpha = 0.12f))
-                        .border(1.dp, FreakyColors.Warning.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x14FFFFFF))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FreakyIconView(FreakyIcon.Bolt, FreakyColors.Warning, 14.dp)
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(FreakyColors.Warning))
                     Spacer(Modifier.width(8.dp))
-                    Text("Slow network - replies may take a little longer.", color = FreakyColors.Warning, fontSize = 12.sp)
+                    Text("Slow connection", color = FreakyColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -481,17 +479,7 @@ private fun ThinkingCard(progress: String, steps: List<String>, onStop: () -> Un
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier
-                        .pressable(onClick = onStop)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(FreakyColors.Danger.copy(alpha = 0.16f))
-                        .border(1.dp, FreakyColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .semantics { contentDescription = "Stop" }
-                ) {
-                    Text("Stop", color = Color(0xFFFFB3BC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
+                FreakyButton("Stop", FreakyButtonStyle.Danger, onClick = onStop)
             }
             if (steps.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))

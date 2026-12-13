@@ -550,3 +550,36 @@ private fun OptionRow(number: Int, choice: FreakyChoice, onClick: () -> Unit) {
         FreakyIconView(FreakyIcon.ChevronRight, FreakyColors.TextTertiary, 16.dp)
     }
 }
+
+enum class FreakyButtonStyle { Primary, Secondary, Danger }
+
+/**
+ * Freaky's one button. Solid fills, no outlines: white for the main action, dark grey for
+ * secondary, red with white text for Stop / Delete / Remove.
+ */
+@Composable
+fun FreakyButton(
+    label: String,
+    style: FreakyButtonStyle = FreakyButtonStyle.Secondary,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val (bg, fg) = when (style) {
+        FreakyButtonStyle.Primary -> Color.White to Color(0xFF0A0D16)
+        FreakyButtonStyle.Secondary -> Color(0xFF262A35) to FreakyColors.TextPrimary
+        FreakyButtonStyle.Danger -> Color(0xFFE5484D) to Color.White
+    }
+    Box(
+        modifier
+            .height(36.dp)
+            .pressable(enabled = enabled, onClick = onClick)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = fg, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+}

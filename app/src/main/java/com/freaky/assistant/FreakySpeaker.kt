@@ -10,7 +10,19 @@ import java.util.concurrent.atomic.AtomicLong
 
 class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
 
-    private val textToSpeech = TextToSpeech(context.applicationContext, this)
+    private val appContext = context.applicationContext
+    private val textToSpeech = TextToSpeech(appContext, this)
+    private var englishVoice: android.speech.tts.Voice? = null
+    private var tamilVoice: android.speech.tts.Voice? = null
+
+    /** The underlying engine, for listing voices in Settings. Null until ready. */
+    val engine: TextToSpeech? get() = if (isReady) textToSpeech else null
+
+    /** Re-reads the voices chosen in Settings. */
+    fun reloadVoices() {
+        englishVoice = FreakyVoices.chosen(appContext, textToSpeech, tamil = false)
+        tamilVoice = FreakyVoices.chosen(appContext, textToSpeech, tamil = true)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val utteranceCounter = AtomicLong(0)
 
@@ -36,8 +48,9 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
         val result = textToSpeech.setLanguage(Locale("en", "IN"))
         if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return
         isReady = true
-        textToSpeech.setPitch(0.78f)
-        textToSpeech.setSpeechRate(0.90f)
+        reloadVoices()
+        android.util.Log.d("FreakyVoice", "voices en=${englishVoice?.name} ta=${tamilVoice?.name} all=" +
+            textToSpeech.voices.orEmpty().filter { it.locale.language in setOf("en", "ta") }.joinToString { it.name })
         textToSpeech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 isSpeaking = true
@@ -78,18 +91,11 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
             pending = message to onDone
             return
         }
-        // Tamil script goes to the native Tamil voice so Tamil / Thanglish sound natural.
-        val tamil = FreakyLanguage.hasTamilScript(spoken) &&
-            textToSpeech.isLanguageAvailable(TAMIL) >= TextToSpeech.LANG_AVAILABLE
-        if (tamil) {
-            textToSpeech.language = TAMIL
-            textToSpeech.setPitch(1.0f)
-            textToSpeech.setSpeechRate(0.95f)
-        } else {
-            textToSpeech.language = Locale("en", "IN")
-            textToSpeech.setPitch(0.78f)
-            textToSpeech.setSpeechRate(0.90f)
-        }
+        // Tamil script goes to the native Tamil voice so Tamil / Thanglish sound natural;
+        // everything else uses Freaky's bold, clear English voice.
+        val tamil = FreakyLanguage.hasTamilScript(spoken)
+        reloadVoices() // picks up a voice changed in Settings
+        applyVoice(tamil)
         val id = "FREAKY_${utteranceCounter.incrementAndGet()}"
         if (onDone != null) synchronized(doneCallbacks) { doneCallbacks[id] = onDone }
         val result = textToSpeech.speak(spoken.ifBlank { message }, TextToSpeech.QUEUE_FLUSH, null, id)
@@ -97,6 +103,30 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
             synchronized(doneCallbacks) { doneCallbacks.remove(id) }
             mainHandler.post(onDone)
         }
+    }
+
+    private fun applyVoice(tamil: Boolean) {
+        if (tamil) {
+            val v = tamilVoice
+            if (v != null) textToSpeech.voice = v else textToSpeech.language = TAMIL
+            textToSpeech.setPitch(1.0f)
+            textToSpeech.setSpeechRate(0.97f)
+        } else {
+            val v = englishVoice
+            if (v != null) textToSpeech.voice = v else textToSpeech.language = Locale("en", "IN")
+            // Slightly deep and unhurried: confident, not robotic.
+            textToSpeech.setPitch(0.92f)
+            textToSpeech.setSpeechRate(0.97f)
+        }
+    }
+
+    /** Plays [text] with a specific voice (Settings preview). */
+    fun preview(voice: android.speech.tts.Voice, text: String) {
+        if (!isReady) return
+        textToSpeech.voice = voice
+        textToSpeech.setPitch(if (voice.locale.language == "ta") 1.0f else 0.92f)
+        textToSpeech.setSpeechRate(0.97f)
+        textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FREAKY_PREVIEW")
     }
 
     private companion object {

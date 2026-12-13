@@ -58,6 +58,7 @@ object FreakyAutomationAgent {
         var switchTapped = false
 
         fun publishProgress(stepTag: String, detail: String) {
+            android.util.Log.d("FreakyAgent", "$stepTag: $detail")
             onProgress("$stepTag: $detail")
             service.showStatusOverlay(stepTag, detail, stopCallback)
         }
@@ -107,6 +108,7 @@ object FreakyAutomationAgent {
                     }
                 }
 
+                android.util.Log.d("FreakyAgent", "decision ${decision.action} node=${decision.nodeIndex} xy=${decision.x},${decision.y} app=${decision.appName} met=${decision.goalMet} :: ${decision.reason}")
                 if (decision.reason.isNotBlank()) {
                     publishProgress(stepTag, decision.reason)
                 }
@@ -126,14 +128,19 @@ object FreakyAutomationAgent {
                 }
 
                 val actionSig = "${decision.action}|${decision.nodeIndex}|${decision.x}|${decision.y}|${decision.text}|${decision.appName}|${decision.direction}"
-                val repeatLimit = if (decision.action == "scroll") 6 else 2
+                // Repeating an action is often a legit retry (slow screen). Nudge the planner to try
+                // something else first; only give up when it is clearly stuck.
+                val repeatLimit = if (decision.action == "scroll") 7 else 4
                 if (actionSig == lastActionSignature && decision.action != "wait") {
                     repeatedActionCount++
+                    if (repeatedActionCount in 1 until repeatLimit) {
+                        stepHistory.add("NOTE: the same action was just repeated and the screen may not have changed. Try a different approach (another element, scroll, back, or search).")
+                    }
                     if (repeatedActionCount >= repeatLimit) {
                         val doneMsg = if (sentTexts.isNotEmpty()) {
-                            "Completed and prevented duplicate action."
+                            "Done."
                         } else {
-                            "Stopped repeating the same action."
+                            "I got stuck on this screen, so I stopped."
                         }
                         return SystemActionOutcome(sentTexts.isNotEmpty(), if (sentTexts.isNotEmpty()) "Sent \"${lastSentOriginal}\"." else doneMsg)
                     }
@@ -290,10 +297,7 @@ object FreakyAutomationAgent {
                 }
             }
 
-            return SystemActionOutcome(
-                false,
-                "Reached maximum automation steps ($MAX_STEPS) before confirming completion."
-            )
+            return SystemActionOutcome(false, "Reached the maximum steps.")
         } finally {
             service.hideStatusOverlay()
         }

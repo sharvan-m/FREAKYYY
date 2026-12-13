@@ -342,6 +342,53 @@ object FreakySystemActions {
         return SystemActionOutcome(false, "I couldn't find the Screen recording tile in Quick Settings.")
     }
 
+    /**
+     * Opens a chat app, shows its unread chats and summarises them from the chat list
+     * (who wrote and the gist), without opening each conversation.
+     */
+    suspend fun summarizeUnreadInApp(
+        context: Context,
+        appName: String,
+        appMatcher: FreakyAppMatcher,
+        appManager: FreakyAppManager,
+        apiKey: String,
+        backupApiKey: String,
+        onProgress: (String) -> Unit = {}
+    ): SystemActionOutcome {
+        val svc = FreakyAccessibilityService.instance
+            ?: return SystemActionOutcome(false, "Turn on Freaky Device Control so I can read your chats.")
+        // "Messages" means the SMS app, not whatever the default messaging app is (often WhatsApp).
+        val smsPackages = listOf("com.google.android.apps.messaging", "com.android.mms", "com.vivo.mms", "com.samsung.android.messaging")
+        val app = if (appName == "messages") {
+            appManager.getInstalledApps().firstOrNull { it.packageName in smsPackages }
+                ?: appManager.getInstalledApps().firstOrNull { it.name.equals("Messages", ignoreCase = true) }
+        } else {
+            appMatcher.match(appName).apps.firstOrNull()
+        } ?: return SystemActionOutcome(false, "I couldn't find $appName on your phone.")
+        svc.showStatusOverlay("Step 1", "Opening ${app.name}…")
+        onProgress("Step 1: Opening ${app.name}…")
+        if (!appManager.launchApp(app)) {
+            svc.hideStatusOverlay()
+            return SystemActionOutcome(false, "I couldn't open ${app.name}.")
+        }
+        delay(1700L)
+        svc.showStatusOverlay("Step 2", "Finding unread chats…")
+        onProgress("Step 2: Finding unread chats…")
+        // WhatsApp and many chat apps have an "Unread" filter chip.
+        svc.findAndClickLabel(listOf("unread"), timeoutMs = 1200L)
+        delay(900L)
+        svc.showStatusOverlay("Step 3", "Reading the chat list…")
+        onProgress("Step 3: Reading the chat list…")
+        val first = svc.captureScreenState(120).summary
+        svc.scroll("down")
+        delay(700L)
+        val second = svc.captureScreenState(120).summary
+        svc.hideStatusOverlay()
+        val summary = FreakyGeminiClient.summarizeChatList(app.name, first + "\n" + second, apiKey, backupApiKey)
+            ?: return SystemActionOutcome(false, "I opened ${app.name} but couldn't summarise the chats.")
+        return SystemActionOutcome(true, summary)
+    }
+
     const val WHATSAPP_SELF_CHAT_GOAL =
         "Open the user's OWN WhatsApp chat (the chat with themselves). In WhatsApp tap the search bar " +
             "and type \"You\"; open the chat whose name ends with \"(You)\" or is labelled \"Message yourself\". " +

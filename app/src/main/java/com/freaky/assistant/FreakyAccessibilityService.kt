@@ -130,9 +130,17 @@ class FreakyAccessibilityService : AccessibilityService() {
             try {
                 overlayStopAction = onStop
                 if (overlayView == null) createOverlayView()
-                overlayStepView?.text = "Freaky · ${stepTag.trim()}"
-                overlayStatusView?.text = statusText.trim().replaceFirstChar { it.uppercase() }
-            } catch (_: Exception) {
+                overlayStepView?.text = stepTag.trim()
+                val newText = statusText.trim().replaceFirstChar { it.uppercase() }
+                overlayStatusView?.let { tv ->
+                    if (tv.text?.toString() != newText) {
+                        tv.alpha = 0.35f
+                        tv.text = newText
+                        tv.animate().alpha(1f).setDuration(200).start()
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("FreakyOverlay", "status overlay failed", e)
             }
         }
     }
@@ -164,10 +172,18 @@ class FreakyAccessibilityService : AccessibilityService() {
 
     fun hideStatusOverlay() {
         mainHandler.post {
+            val view = overlayView
+            if (view != null) {
+                // Shrink back into the camera, then remove.
+                view.animate().scaleX(0.35f).scaleY(0.5f).alpha(0f).setDuration(220).withEndAction {
+                    try {
+                        (getSystemService(WINDOW_SERVICE) as? WindowManager)?.removeView(view)
+                    } catch (_: Exception) {
+                    }
+                }.start()
+            }
             try {
                 overlayOrbAnimator?.cancel()
-                val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
-                overlayView?.let { wm?.removeView(it) }
             } catch (_: Exception) {
             } finally {
                 overlayView = null
@@ -188,24 +204,36 @@ class FreakyAccessibilityService : AccessibilityService() {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
         fun dpf(v: Float): Float = v * density
-        val ice = Color.parseColor("#BDEBFF")
+        val screenW = resources.displayMetrics.widthPixels
 
-        val card = LinearLayout(this).apply {
+        // Where is the front camera? The island is built around it, like a Dynamic Island.
+        var cutout: Rect? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                cutout = wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRects
+                    ?.firstOrNull { it.top < dp(80) && it.centerX() in (screenW / 4)..(screenW * 3 / 4) }
+            } catch (_: Exception) {
+            }
+        }
+        val holeW = cutout?.width() ?: 0
+        val holeCenterY = cutout?.centerY() ?: dp(22)
+        val topRowH = maxOf(dp(36), (cutout?.height() ?: 0) + dp(14))
+
+        val island = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            elevation = dpf(14f)
-            setPadding(dp(12), dp(10), dp(10), dp(10))
+            elevation = dpf(18f)
+            setPadding(dp(14), 0, dp(10), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F00A0E19"))
-                cornerRadius = dpf(24f)
-                setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
+                setColor(Color.BLACK)
+                cornerRadius = dpf(30f)
             }
         }
 
-        val row = LinearLayout(this).apply {
+        // Row 1, level with the camera: [orb Freaky]  (camera)  [step ✕]
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        // Living orb: a sweep-gradient circle that slowly spins while Freaky works.
         val orb = android.view.View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -216,136 +244,123 @@ class FreakyAccessibilityService : AccessibilityService() {
                 )
             }
         }
-        row.addView(orb, LinearLayout.LayoutParams(dp(24), dp(24)))
+        topRow.addView(orb, LinearLayout.LayoutParams(dp(18), dp(18)))
         overlayOrbAnimator = android.animation.ObjectAnimator.ofFloat(orb, "rotation", 0f, 360f).apply {
-            duration = 1600
+            duration = 1500
             repeatCount = android.animation.ValueAnimator.INFINITE
             interpolator = android.view.animation.LinearInterpolator()
             start()
         }
-
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, dp(10), 0)
-        }
-        val statusTv = TextView(this).apply {
+        val brand = TextView(this).apply {
+            text = "Freaky"
             setTextColor(Color.parseColor("#F4F7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, 0, 0)
         }
+        topRow.addView(brand, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        // Keep the camera hole clear.
+        topRow.addView(android.view.View(this), LinearLayout.LayoutParams(holeW + dp(20), 1))
         val stepTv = TextView(this).apply {
             setTextColor(Color.parseColor("#8E9CC0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.END
             maxLines = 1
         }
-        texts.addView(statusTv)
-        texts.addView(stepTv)
-        row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
+        topRow.addView(stepTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val stop = TextView(this).apply {
             text = "✕"
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#D0D8EE"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.parseColor("#D8DEF0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             contentDescription = "Stop"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#1FFFFFFF"))
+                setColor(Color.parseColor("#26FFFFFF"))
             }
             setOnClickListener {
                 overlayStopAction?.invoke()
                 hideStatusOverlay()
             }
         }
-        row.addView(stop, LinearLayout.LayoutParams(dp(32), dp(32)))
-        card.addView(row)
+        topRow.addView(stop, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(10) })
+        island.addView(topRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, topRowH))
 
-        // Confirmation area (hidden until Freaky needs a yes/no).
+        // Row 2: what Freaky is doing, in plain words.
+        val statusTv = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(2), dp(2), dp(4), 0)
+        }
+        island.addView(statusTv)
+
+        // Confirmation (hidden until Freaky needs a yes/no).
         val confirm = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = android.view.View.GONE
-            setPadding(0, dp(10), dp(2), dp(2))
+            setPadding(dp(2), dp(12), dp(4), 0)
         }
         val question = TextView(this).apply {
-            setTextColor(Color.parseColor("#F4F7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(Color.parseColor("#C9D3EA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setLineSpacing(dpf(2f), 1f)
         }
         confirm.addView(question)
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(12), 0, 0)
         }
         fun pill(primary: Boolean) = TextView(this).apply {
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(if (primary) Color.WHITE else ice)
-            background = if (primary) {
-                GradientDrawable(
-                    GradientDrawable.Orientation.LEFT_RIGHT,
-                    intArrayOf(Color.parseColor("#5CE1FF"), Color.parseColor("#3D8BFF"), Color.parseColor("#8E7CFF"))
-                ).apply { cornerRadius = dpf(20f) }
-            } else {
-                GradientDrawable().apply {
-                    setColor(Color.parseColor("#1AFFFFFF"))
-                    cornerRadius = dpf(20f)
-                    setStroke(dp(1), Color.parseColor("#33FFFFFF"))
-                }
+            setTextColor(if (primary) Color.BLACK else Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(if (primary) Color.WHITE else Color.parseColor("#2A2D36"))
+                cornerRadius = dpf(22f)
             }
         }
         val no = pill(false)
         val yes = pill(true)
-        buttons.addView(no, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
-        buttons.addView(yes, LinearLayout.LayoutParams(0, dp(42), 1f))
+        buttons.addView(no, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(10) })
+        buttons.addView(yes, LinearLayout.LayoutParams(0, dp(44), 1f))
         confirm.addView(buttons)
-        card.addView(confirm)
+        island.addView(confirm)
 
-        val statusBar = resources.getIdentifier("status_bar_height", "dimen", "android")
-            .takeIf { it > 0 }?.let { resources.getDimensionPixelSize(it) } ?: dp(24)
         val params = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            (screenW * 0.9f).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = statusBar + dp(8)
-            windowAnimations = android.R.style.Animation_Toast
-        }
-
-        // Drag vertically to move it out of the way.
-        var startRawY = 0f
-        var startY = 0
-        row.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    startRawY = event.rawY
-                    startY = params.y
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.y = (startY + (event.rawY - startRawY).toInt()).coerceAtLeast(dp(6))
-                    try {
-                        wm.updateViewLayout(card, params)
-                    } catch (_: Exception) {
-                    }
-                    true
-                }
-                else -> false
+            // Centre the top row on the camera hole.
+            y = (holeCenterY - topRowH / 2).coerceAtLeast(dp(4))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
 
-        wm.addView(card, params)
-        card.alpha = 0f
-        card.translationY = -dpf(16f)
-        card.animate().alpha(1f).translationY(0f).setDuration(220).start()
-        overlayView = card
+        wm.addView(island, params)
+        // Grow out of the camera like an island.
+        island.pivotX = (screenW * 0.45f)
+        island.pivotY = topRowH / 2f
+        island.scaleX = 0.35f
+        island.scaleY = 0.5f
+        island.alpha = 0f
+        island.animate()
+            .scaleX(1f).scaleY(1f).alpha(1f)
+            .setDuration(420)
+            .setInterpolator(android.view.animation.OvershootInterpolator(1.1f))
+            .start()
+        overlayView = island
         overlayStepView = stepTv
         overlayStatusView = statusTv
         overlayConfirmBox = confirm

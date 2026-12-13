@@ -102,6 +102,18 @@ object FreakyActionExecutor {
                 FreakySystemActions.controlMedia(context, command.operation),
                 command.reply
             )
+            FreakyCommandType.READ_APP_UNREAD -> finish(
+                FreakySystemActions.summarizeUnreadInApp(
+                    context = context,
+                    appName = command.appName,
+                    appMatcher = appMatcher,
+                    appManager = appManager,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey,
+                    onProgress = onProgress
+                ),
+                preferOutcomeMessage = true
+            )
             FreakyCommandType.SCREEN_RECORD -> finish(
                 FreakySystemActions.toggleScreenRecording(context, command.enabled),
                 preferOutcomeMessage = true

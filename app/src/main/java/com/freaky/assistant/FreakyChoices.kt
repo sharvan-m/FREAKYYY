@@ -57,7 +57,7 @@ object FreakySafety {
     // and sending a message is confirmed at the moment of sending (the agent pauses before Send).
     private val riskyGoalWords = Regex(
         """\b(delete|remove|erase|wipe|uninstall|pay|payment|transfer|upi|buy|purchase|order|checkout|""" +
-            """subscribe|unsubscribe|log\s*out|logout|sign\s*out|unfollow|block|report|reset|factory|format|""" +
+            """subscribe|unsubscribe|log\s*out|logout|sign\s*out|unfollow|block\s+\w+|report\s+(?:this|that|the|his|her)\s+(?:account|user|profile|post|page|chat)|reset|factory|format|""" +
             """post|publish|upload|story)\b""",
         RegexOption.IGNORE_CASE
     )
@@ -110,6 +110,7 @@ object FreakyChoiceResolver {
         "yes", "yeah", "yep", "yup", "ya", "yah", "sure", "ok", "okay", "correct", "right", "confirm",
         "do it", "go ahead", "go on", "proceed", "please do", "of course", "definitely", "affirmative",
         "send", "send it", "call", "call him", "call her", "open", "open it", "turn on",
+        "go", "continue", "carry on", "do that", "s", "yea", "yess", "yes yes", "alright", "fine", "please",
         // Tanglish / Hindi
         "haan", "ha", "aama", "aamam", "seri", "sari", "podu", "pannu", "ok pannu", "anuppu", "send pannu",
         "ஆமா", "ஆம்", "சரி", "அனுப்பு", "பண்ணு"
