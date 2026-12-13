@@ -1,0 +1,1428 @@
+package com.freaky.assistant
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class FreakyChatMessage(
+    val id: Long,
+    val isUser: Boolean,
+    val text: String,
+    val isError: Boolean = false
+)
+
+sealed class GeminiRouteResult {
+    data class Success(val command: FreakyCommand) : GeminiRouteResult()
+    data class Error(val message: String, val retryable: Boolean = false) : GeminiRouteResult()
+}
+
+data class UiStepDecision(
+    val action: String,
+    val nodeIndex: Int = -1,
+    val x: Int = -1,
+    val y: Int = -1,
+    val text: String = "",
+    val direction: String = "down",
+    val appName: String = "",
+    val reason: String = ""
+)
+
+sealed class GeminiUiPlanResult {
+    data class Success(val step: UiStepDecision) : GeminiUiPlanResult()
+    data class Error(val message: String) : GeminiUiPlanResult()
+}
+
+/**
+ * Lightweight Gemini REST client targeting gemini-3.5-flash-lite for natural-language
+ * mobile command routing (English & Tanglish), Q&A, and Accessibility UI step planning.
+ */
+object FreakyGeminiClient {
+
+    private val FALLBACK_MODELS = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-flash-latest",
+        "gemini-2.0-flash"
+    )
+
+    private val modelCooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val stickyModelByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val discoveredModelsByKey = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    @Volatile
+    var lastLatencyMs: Long = 0L
+        private set
+
+    @Volatile
+    var lastNetworkSlow: Boolean = false
+        private set
+
+    @Volatile
+    var lastActiveModelLabel: String = ""
+        private set
+
+    private fun keyFingerprint(key: String): String =
+        if (key.length <= 8) key else "${key.take(4)}_${key.takeLast(4)}_${key.hashCode()}"
+
+    private fun cooldownKey(apiKey: String, model: String): String =
+        "${keyFingerprint(apiKey)}:$model"
+
+    private fun isCoolingDown(apiKey: String, model: String, now: Long = System.currentTimeMillis()): Boolean {
+        val until = modelCooldownUntil[cooldownKey(apiKey, model)] ?: return false
+        return now < until
+    }
+
+    private fun markCooldown(apiKey: String, model: String, durationMs: Long) {
+        modelCooldownUntil[cooldownKey(apiKey, model)] = System.currentTimeMillis() + durationMs
+    }
+
+    internal fun resetModelCooldownsForTest() {
+        modelCooldownUntil.clear()
+        stickyModelByKey.clear()
+        discoveredModelsByKey.clear()
+        lastLatencyMs = 0L
+        lastNetworkSlow = false
+        lastActiveModelLabel = ""
+    }
+
+    /**
+     * Models tried for Google-Search-grounded answers, best first.
+     * gemini-2.5-flash is deliberately absent: it 404s on this endpoint and only
+     * costs a wasted round trip.
+     */
+    private val GROUNDED_MODELS = listOf(
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite"
+    )
+
+    private const val CONNECT_TIMEOUT_MS = 6_000
+    private const val READ_TIMEOUT_MS = 12_000
+    private const val GROUNDED_READ_TIMEOUT_MS = 20_000
+    private const val GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+    private const val GROQ_MODEL = "llama-3.3-70b-versatile"
+    private fun endpointFor(model: String): String =
+        "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+
+    private const val SYSTEM_PROMPT = """
+You are FREAKY, an Android assistant with deep device integration.
+If asked who or what you are, say you are Freaky, an Android assistant. Never compare yourself to Jarvis or any other assistant.
+Understand English and Tanglish (Tamil written in Latin script, e.g., "alarm vei", "torch podu", "open pannu", "bluetooth off pannu", "call pannu").
+Always reply ONLY with a single valid JSON object matching this schema:
+{
+  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
+  "appName": string (for OPEN_APP, or browser app for WEB_SEARCH like "brave"/"chrome", or starting app for UI_TASK),
+  "target": string (for DEVICE_TOGGLE: "bluetooth"|"wifi"|"mobile_data"|"hotspot"|"airplane_mode"|"auto_rotate"|"location"|"battery_saver"|"dark_mode"|"extra_dim"|"nfc"; for VOLUME stream: "media"|"ring"|"alarm"|"notification"|"call"; for RINGER_MODE: "normal"|"vibrate"|"silent"; for GLOBAL_ACTION: "back"|"home"|"recents"|"notifications"|"quick_settings"|"screenshot"|"lock_screen"|"power_dialog"; for OPEN_SETTINGS: "bluetooth"|"wifi"|"data_usage"|"notification_history"|"nfc"|"display"|"extra_dim"|"sound"|"battery"|"location"|"apps"|"storage"|"accessibility"|"security"|"general"; for WEB_SEARCH: full URL like "https://www.youtube.com" or search query; for EMAIL: recipient email; else ""),
+  "operation": string (for VOLUME: "up"|"down"|"set"|"mute"|"unmute"|"max"; for BRIGHTNESS: "up"|"down"|"set"|"auto"|"max"|"min"; for MEDIA: "play_pause"|"play"|"pause"|"next"|"previous"|"stop"; else ""),
+  "levelPercent": integer -1..100 (for VOLUME "set" or BRIGHTNESS "set"),
+  "hour": integer 0..23 (for SET_ALARM),
+  "minute": integer 0..59 (for SET_ALARM),
+  "seconds": integer > 0 (for SET_TIMER),
+  "enabled": boolean (for FLASHLIGHT/DEVICE_TOGGLE/DND: true=on, false=off; for TAKE_PHOTO: true=video, false=photo),
+  "phoneNumber": string (digits or +number for CALL/SMS if given, else ""),
+  "contactQuery": string (person name for CALL/SMS if name given, else ""),
+  "title": string (email subject or calendar event title),
+  "location": string (calendar event location),
+  "message": string (alarm/timer label, SMS body, email body, calendar description, or exact full goal string for UI_TASK),
+  "reply": string (short, natural spoken response under 25 words)
+}
+Rules:
+- NEVER say you cannot change Bluetooth, Wi-Fi, volume, brightness, DND, or device settings! You HAVE those tools above.
+- A QUESTION MUST NEVER CHANGE DEVICE STATE. If the user asks what something is, whether it is on, which network/device is connected, or "... or not" (e.g. "which bluetooth is connected", "is wifi on", "is nfc turned on or not"), they want a STATUS REPORT, not a toggle. Never answer those with DEVICE_TOGGLE. Use "WIFI_INFO" for Wi-Fi, and for anything else use "UI_TASK" with the question copied into "message" so the state is read and reported back. Only use DEVICE_TOGGLE when the user gives an instruction to turn something on or off.
+- For Bluetooth/Wi-Fi/Mobile Data/Hotspot/Airplane/Auto-Rotate/Battery Saver/Dark Mode/Extra Dim/Location/NFC on/off, use "DEVICE_TOGGLE" with "target" and "enabled". Never map "extra dim" to "dark_mode".
+- For opening a website in a specific browser ("open youtube website in brave"), use "WEB_SEARCH" with "target": "https://www.youtube.com" and "appName": "brave".
+- For "how many images/photos on my phone", use "MEDIA_COUNT".
+- For "which wifi is connected" / "wifi name", use "WIFI_INFO".
+- For "open qr scanner" / "scan code", use "QR_SCANNER".
+- When the user teaches you how to perform a workflow or app trick ("in playstore click search twice to open search", "next time tap X"), use "LEARN_PROCEDURE" with "target" = app or workflow name and "message" = exact instruction taught.
+- When the user tells you a durable fact about themselves ("my name is Robinson", "my car is a Swift", "I work at KPR"), use "MEMORY_SAVE" with "target" = the short fact name (e.g. "name", "car", "workplace") and "message" = the value.
+- When the user asks what you remember about them, use "MEMORY_RECALL" with "target" = the fact name, or "" for everything.
+- Facts listed under "Known facts about this user" are things the user told you. Answer from them directly and never say you cannot remember.
+- For ANY question needing live, current, or real-time facts (e.g. "who is the prime minister now", current news, live weather, scores, stock prices, today's info), NEVER say you lack real-time info and NEVER tell the user to check a browser! Use action "WEB_ANSWER" with "target": "<search query>" so Freaky searches in the background and replies directly.
+- For reading unread/recent notifications or messages in the background ("read my whatsapp messages", "any new texts from mom"), use "READ_NOTIFICATIONS" with "target" = app/sender filter or "" for all.
+- For replying to a recent notification in the background ("reply to mom saying on my way"), use "REPLY_NOTIFICATION" with "target" = sender or app filter (or "" for latest) and "message" = reply text.
+- For enabling or disabling the "Hey Freaky" background wake-word listener, use "WAKE_WORD" with "enabled": true or false.
+- When the user explicitly asks to run a multi-step app workflow OFF-SCREEN, IN THE BACKGROUND, SILENTLY, or ON A VIRTUAL DISPLAY without taking over the main screen, use "OFFSCREEN_TASK" with "appName" and "message".
+- Treat each new user request independently. NEVER reuse an old contact, account, or message text (such as an earlier DM recipient or "HI") from earlier chat turns unless the current request explicitly asks for it.
+- For multi-step inside-app or cross-app workflows (e.g. "open youtube and search ...", "open wireless debugging and wifi setting in settings"), use action "UI_TASK" and copy the user's goal into "message".
+- For general questions, knowledge, math, greetings, or conversation, use "CHAT".
+- Never output markdown fences or extra text outside the single JSON object.
+"""
+
+    private const val WEB_ANSWER_PROMPT =
+        "You are Freaky. Answer the user's question directly and concisely in 1-3 short spoken " +
+            "sentences of plain prose. Never reply with JSON. Never mention searching Google, " +
+            "and never tell the user to open a browser. " +
+            "For anything that can change over time - who currently holds an office or title, " +
+            "prices, scores, standings, news - you MUST use the Google Search results, not your " +
+            "own prior knowledge, because your training data is out of date. If the search " +
+            "results disagree with what you remember, trust the search results."
+
+    private const val UI_PLANNER_PROMPT = """
+You are FREAKY's Android UI Automation Brain with VISION controlling a phone screen via AccessibilityService.
+Given the user's goal, recent step history, the live screen screenshot (when attached), and the current UI tree with [index] IDs, choose ONE next action.
+Reply ONLY with a single valid JSON object:
+{
+  "action": "click" | "tap_xy" | "type" | "scroll" | "back" | "home" | "launch_app" | "open_settings" | "wait" | "done" | "fail",
+  "nodeIndex": integer (for "click" or "type" using [index] in UI tree, else -1),
+  "x": integer 0..1000 (normalized horizontal coordinate for "tap_xy", or optional tap-before-type when nodeIndex is -1, else -1),
+  "y": integer 0..1000 (normalized vertical coordinate for "tap_xy", or optional tap-before-type when nodeIndex is -1, else -1),
+  "text": string (text to type for "type", else ""),
+  "direction": "up" | "down" | "left" | "right" (for "scroll"),
+  "appName": string (for "launch_app", app name to open; or for "open_settings": "data_usage"|"nfc"|"notification_history"|"bluetooth"|"wifi"|"extra_dim"|"developer"|"general"),
+  "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
+}
+Rules:
+- When a matching interactive [index] exists in the UI tree, prefer "click" with "nodeIndex".
+- PREFER DIRECT SHORTCUTS IN SETTINGS: When opening Wi-Fi Settings use {"action":"open_settings","appName":"wifi"}; when opening Developer Options / Wireless Debugging use {"action":"open_settings","appName":"developer"} directly instead of guessing search queries.
+- NEVER WANDER OR TAP UNRELATED SETTINGS: Only click, type, or toggle the EXACT setting requested in Goal. Never tap unrelated items (like Mock Modem, OEM unlocking, USB debugging, DSU Loader, or demo mode).
+- DEVELOPER OPTIONS LAYOUT (Wireless debugging): Inside Developer options, "Wireless debugging" is under the "Debugging" header right below "USB debugging" / "Revoke adb debugging authorizations" / "Apps from unverified developers", and ABOVE the "Networking" section. If you see "Networking" / "Wi-Fi scan throttling", scroll "up".
+- CRITICAL MESSAGE-SENDING RULE: If the goal asks to send a message (e.g. "type HI and send"), send it AT MOST ONCE. Once you have typed the message and tapped Send—or if you see the sent message bubble already present in the screenshot or in Previous steps—immediately return "done". NEVER re-type or re-send the same message.
+- MULTI-PART GOALS IN ONE APP: If the user asks for two actions in the same app (e.g. "open wireless debugging and wifi setting in settings"), complete part 1 first (verify it opened on screen), then immediately use "open_settings" / "back" / Search to complete part 2, then return "done" summarizing both once part 2 is open on screen.
+- To search inside Android Settings, look for "Search settings" (often a pill at the bottom or top of Settings) and click/tap it first, then use "type" with the search query into the search field.
+- Whenever the UI tree is empty, incomplete, or shows visual/game/image elements (e.g., Unity/Flutter canvas, buttons without text, animal/image quizzes), look at the screenshot and use "tap_xy" with normalized 0..1000 coordinates (0,0 = top-left; 1000,1000 = bottom-right).
+- If the screen belongs to another app and you haven't opened the target app yet, use "launch_app".
+- If a list might hide an option below, use "scroll" with direction "down".
+- Only return "done" when the requested goal has actually been completed and verified on screen.
+- If truly blocked (e.g. login required, missing element after scrolling), return "fail" with reason.
+"""
+
+    suspend fun verifyApiKey(apiKey: String): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val trimmed = apiKey.trim()
+            if (trimmed.isBlank()) {
+                return@withContext false to "Paste a Gemini API key first."
+            }
+            var connection: HttpURLConnection? = null
+            try {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$trimmed")
+                connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 10_000
+                }
+                val code = connection.responseCode
+                if (code in 200..299) {
+                    true to "API key verified and connected."
+                } else {
+                    val errBody = connection.errorStream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+                    }.orEmpty()
+                    val msg = mapHttpError(code, errBody).message
+                    false to msg
+                }
+            } catch (e: Exception) {
+                false to (e.localizedMessage ?: "Network error while verifying API key.")
+            } finally {
+                connection?.disconnect()
+            }
+        }
+
+    suspend fun routeCommand(
+        userInput: String,
+        apiKey: String,
+        history: List<FreakyChatMessage> = emptyList(),
+        backupApiKey: String = "",
+        memoryBlock: String = ""
+    ): GeminiRouteResult =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank() && backupApiKey.isBlank()) {
+                return@withContext GeminiRouteResult.Error(
+                    "Gemini API key is not configured. Add it in Apps > Gemini AI Brain."
+                )
+            }
+            val payload = buildRequestPayload(userInput, history, memoryBlock)
+            val httpResult = if (apiKey.isNotBlank()) {
+                executeWithFailover(
+                    primaryKey = apiKey,
+                    backupKey = backupApiKey,
+                    geminiJson = payload,
+                    groqSystemPrompt = SYSTEM_PROMPT.trim(),
+                    groqUserPrompt = userInput
+                )
+            } else {
+                executeBackupProvider(
+                    backupKey = backupApiKey,
+                    geminiJson = payload,
+                    groqSystemPrompt = SYSTEM_PROMPT.trim(),
+                    groqUserPrompt = userInput
+                )
+            }
+            when (httpResult) {
+                is HttpOutcome.Success -> {
+                    val parsed = parseStructuredCommand(httpResult.text)
+                    // Safety net: if Gemini returned CHAT deflecting to a browser for real-time info,
+                    // auto-upgrade to WEB_ANSWER so Freaky answers in the background.
+                    if (parsed is GeminiRouteResult.Success &&
+                        parsed.command.type == FreakyCommandType.CHAT &&
+                        looksLikeRealTimeDeflection(parsed.command.reply)
+                    ) {
+                        GeminiRouteResult.Success(
+                            FreakyCommand(type = FreakyCommandType.WEB_ANSWER, target = userInput)
+                        )
+                    } else {
+                        parsed
+                    }
+                }
+                is HttpOutcome.Failure -> GeminiRouteResult.Error(
+                    message = httpResult.message,
+                    retryable = httpResult.retryable
+                )
+            }
+        }
+
+    private fun looksLikeRealTimeDeflection(reply: String): Boolean {
+        val lower = reply.lowercase()
+        return lower.contains("real-time") ||
+            lower.contains("check this on a browser") ||
+            lower.contains("check a browser") ||
+            lower.contains("cannot access the internet") ||
+            lower.contains("as an ai") && lower.contains("current")
+    }
+
+    suspend fun searchAndAnswerInBackground(
+        query: String,
+        apiKey: String,
+        backupApiKey: String = ""
+    ): SystemActionOutcome =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) {
+                return@withContext SystemActionOutcome(false, "Tell me what you want to know.")
+            }
+
+            // Google-Search-grounded answer across primary and optional Gemini backup key.
+            var groundingRateLimited = false
+            val groundingKeys = listOf(apiKey, backupApiKey)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("gsk_", ignoreCase = true) }
+                .distinct()
+            for (gKey in groundingKeys) {
+                for (model in GROUNDED_MODELS) {
+                    if (isCoolingDown(gKey, "ground:$model")) {
+                        groundingRateLimited = true
+                        continue
+                    }
+                    val grounded = executeSingleModel(
+                        model = model,
+                        apiKey = gKey,
+                        requestJson = buildProseAnswerPayload(trimmed, withGoogleSearch = true),
+                        readTimeoutMs = GROUNDED_READ_TIMEOUT_MS
+                    )
+                    if (grounded is HttpOutcome.Success && grounded.text.isNotBlank()) {
+                        return@withContext SystemActionOutcome(true, grounded.text.trim())
+                    }
+                    if (grounded is HttpOutcome.Failure && grounded.rateLimited) {
+                        markCooldown(gKey, "ground:$model", 60_000L)
+                        groundingRateLimited = true
+                        break
+                    }
+                }
+            }
+
+            // Live web lookups that need no Google-Search-grounding quota.
+            val liveSnippets = collectLiveWebSnippets(trimmed)
+            if (liveSnippets.isNotEmpty()) {
+                val synthesized = synthesizeLiveAnswer(
+                    query = trimmed,
+                    snippets = liveSnippets,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey
+                )
+                if (!synthesized.isNullOrBlank()) {
+                    return@withContext SystemActionOutcome(true, synthesized)
+                }
+                return@withContext SystemActionOutcome(true, liveSnippets.first().take(360))
+            }
+
+            // Deliberately no ungrounded model fallback here: saying nothing beats
+            // confidently naming last year's office-holder.
+            SystemActionOutcome(
+                false,
+                if (groundingRateLimited) {
+                    "Live search quota is spent and web lookup returned no results. Enable billing in Settings or retry."
+                } else {
+                    "I couldn't reach live search just now, so I won't guess at a current answer. Ask me again in a moment."
+                }
+            )
+        }
+
+    private suspend fun collectLiveWebSnippets(query: String): List<String> = coroutineScope {
+        val ddgInstant = async(Dispatchers.IO) {
+            fetchDuckDuckGoSummary(query)?.takeIf { it.isNotBlank() }?.let {
+                listOf("DuckDuckGo Instant Answer: $it")
+            }.orEmpty()
+        }
+        val ddgWeb = async(Dispatchers.IO) { fetchDuckDuckGoHtmlSnippets(query) }
+        val gNews = async(Dispatchers.IO) { fetchGoogleNewsSnippets(query) }
+        val wiki = async(Dispatchers.IO) {
+            fetchWikipediaSummary(query)?.takeIf { it.isNotBlank() }?.let {
+                listOf("Wikipedia: $it")
+            }.orEmpty()
+        }
+        listOf(ddgInstant, ddgWeb, gNews, wiki)
+            .awaitAll()
+            .flatten()
+            .distinct()
+            .take(8)
+    }
+
+    private fun synthesizeLiveAnswer(
+        query: String,
+        snippets: List<String>,
+        apiKey: String,
+        backupApiKey: String
+    ): String? {
+        if (apiKey.isBlank() && backupApiKey.isBlank()) return null
+        val contextBlock = snippets.joinToString("\n") { "- $it" }
+        val userPrompt = buildString {
+            appendLine("Question: $query")
+            appendLine()
+            appendLine("Live web snippets retrieved right now:")
+            appendLine(contextBlock)
+            appendLine()
+            appendLine(
+                "Answer ONLY using facts confirmed in the live web snippets above. " +
+                    "Be direct and concise (1-3 spoken sentences, plain prose). " +
+                    "If the snippets do not clearly contain a current answer, state clearly that the live results did not confirm it."
+            )
+        }
+        val payload = buildProseAnswerPayload(userPrompt, withGoogleSearch = false)
+        val outcome = if (apiKey.isNotBlank()) {
+            executeWithFailover(
+                primaryKey = apiKey,
+                backupKey = backupApiKey,
+                geminiJson = payload,
+                groqSystemPrompt = WEB_ANSWER_PROMPT,
+                groqUserPrompt = userPrompt
+            )
+        } else {
+            executeBackupProvider(
+                backupKey = backupApiKey,
+                geminiJson = payload,
+                groqSystemPrompt = WEB_ANSWER_PROMPT,
+                groqUserPrompt = userPrompt,
+                jsonMode = false
+            )
+        }
+        return (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun fetchDuckDuckGoHtmlSnippets(query: String): List<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://html.duckduckgo.com/html/?q=$encoded")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+                )
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val html = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val resultRegex = Regex(
+                """class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>""",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+            )
+            resultRegex.findAll(html)
+                .take(4)
+                .mapNotNull { match ->
+                    val title = cleanHtmlText(match.groupValues[1])
+                    val snippet = cleanHtmlText(match.groupValues[2])
+                    if (title.isBlank() && snippet.isBlank()) null
+                    else "Web: $title — $snippet".trim()
+                }
+                .toList()
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun fetchGoogleNewsSnippets(query: String): List<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                setRequestProperty("User-Agent", "FreakyAssistant/1.0")
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val xml = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val itemRegex = Regex(
+                """<item>.*?<title>(.*?)</title>.*?<pubDate>(.*?)</pubDate>.*?</item>""",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+            )
+            itemRegex.findAll(xml)
+                .take(3)
+                .mapNotNull { match ->
+                    val title = cleanHtmlText(match.groupValues[1])
+                    val pubDate = cleanHtmlText(match.groupValues[2])
+                    if (title.isBlank()) null else "News ($pubDate): $title"
+                }
+                .toList()
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun cleanHtmlText(raw: String): String {
+        return raw
+            .replace(Regex("""<!\[CDATA\[(.*?)]]>""", RegexOption.DOT_MATCHES_ALL), "$1")
+            .replace(Regex("""<[^>]+>"""), " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    /**
+     * Payload for WEB_ANSWER: plain spoken prose, NOT the JSON command schema used by
+     * [buildRequestPayload]. Routing JSON here would be read aloud verbatim to the user.
+     */
+    internal fun buildProseAnswerPayload(query: String, withGoogleSearch: Boolean): String {
+        val root = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", WEB_ANSWER_PROMPT))
+                )
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().put("text", "Today is ${today()}. $query")
+                            )
+                        )
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.2)
+                    .put("maxOutputTokens", 1024)
+            )
+        if (withGoogleSearch) {
+            root.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        }
+        return root.toString()
+    }
+
+    private fun today(): String =
+        java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.US)
+            .format(java.util.Date())
+
+    private fun fetchDuckDuckGoSummary(query: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 8_000
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val json = JSONObject(body)
+            val abstractText = json.optString("AbstractText", "").trim()
+            if (abstractText.isNotBlank()) return abstractText
+            val answer = json.optString("Answer", "").trim()
+            if (answer.isNotBlank()) return answer
+            null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Free, keyless live lookup. Wikipedia tracks office-holders and similar
+     * changeable facts closely, so it covers the gap when search grounding is
+     * rate-limited - unlike the model's own training data, which cannot.
+     */
+    private fun fetchWikipediaSummary(query: String): String? {
+        val title = wikipediaSearchTitle(normalizeForEncyclopedia(query)) ?: return null
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(
+                "https://en.wikipedia.org/api/rest_v1/page/summary/" +
+                    java.net.URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
+            )
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 8_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreakyAssistant/1.0")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+                .use { it.readText() }
+            val extract = JSONObject(body).optString("extract", "").trim()
+            if (extract.isBlank()) null else extract.take(400)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Turns "who is cm of tamilnadu" into "Chief Minister of Tamil Nadu" so the search
+     * lands on the office article, whose summary names the current holder, rather than
+     * on whichever person ranks highest - who may well be the previous holder.
+     */
+    internal fun normalizeForEncyclopedia(query: String): String {
+        var q = query.lowercase().trim().trimEnd('?', '.', '!')
+        q = q.replace(Regex("""^(?:who|what|which)\s+(?:is|are|was|were)\s+(?:the\s+)?"""), "")
+        q = q.replace(Regex("""\b(?:currently|current|now|today|at the moment)\b"""), " ")
+        q = q.replace(Regex("""\bcm\b"""), "chief minister")
+        q = q.replace(Regex("""\bpm\b"""), "prime minister")
+        q = q.replace(Regex("""\bceo\b"""), "chief executive officer")
+        q = q.replace(Regex("""\btamil\s*nadu\b"""), "Tamil Nadu")
+        return q.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun wikipediaSearchTitle(query: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val url = URL(
+                "https://en.wikipedia.org/w/api.php?action=query&list=search" +
+                    "&srsearch=$encoded&srlimit=1&format=json"
+            )
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 8_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreakyAssistant/1.0")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+                .use { it.readText() }
+            JSONObject(body)
+                .optJSONObject("query")
+                ?.optJSONArray("search")
+                ?.optJSONObject(0)
+                ?.optString("title")
+                ?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun summarizeNotifications(
+        rawDigest: String,
+        apiKey: String,
+        backupApiKey: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() && backupApiKey.isBlank()) return@withContext null
+        val prompt = buildString {
+            appendLine("Summarize these phone notifications concisely in 1-3 short spoken sentences.")
+            appendLine("Only give the key summary (sender + topic/point). Never read long email text.")
+            appendLine()
+            appendLine(rawDigest.take(1500))
+        }
+        val payload = buildProseAnswerPayload(prompt, withGoogleSearch = false)
+        val outcome = if (apiKey.isNotBlank()) {
+            executeWithFailover(
+                primaryKey = apiKey,
+                backupKey = backupApiKey,
+                geminiJson = payload,
+                groqSystemPrompt = "You summarize phone notifications into 1-3 short plain-text sentences.",
+                groqUserPrompt = prompt
+            )
+        } else {
+            executeBackupProvider(
+                backupKey = backupApiKey,
+                geminiJson = payload,
+                groqSystemPrompt = "You summarize phone notifications into 1-3 short plain-text sentences.",
+                groqUserPrompt = prompt,
+                jsonMode = false
+            )
+        }
+        (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun summarizeConversationTitle(
+        messages: List<FreakyChatMessage>,
+        apiKey: String,
+        backupApiKey: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() && backupApiKey.isBlank()) return@withContext null
+        val transcript = messages
+            .filter { !it.isError && it.text.isNotBlank() }
+            .take(10)
+            .joinToString("\n") { msg ->
+                val role = if (msg.isUser) "User" else "Freaky"
+                "$role: ${msg.text.take(160)}"
+            }
+        if (transcript.isBlank()) return@withContext null
+        val prompt = "Create a concise 3-6 word title summarizing this entire chat (plain text, no quotes, no punctuation at the end):\n$transcript"
+        val payload = buildProseAnswerPayload(prompt, withGoogleSearch = false)
+        val outcome = if (apiKey.isNotBlank()) {
+            executeWithFailover(
+                primaryKey = apiKey,
+                backupKey = backupApiKey,
+                geminiJson = payload,
+                groqSystemPrompt = "Return only a 3-6 word title summarizing the whole conversation.",
+                groqUserPrompt = prompt
+            )
+        } else {
+            executeBackupProvider(
+                backupKey = backupApiKey,
+                geminiJson = payload,
+                groqSystemPrompt = "Return only a 3-6 word title summarizing the whole conversation.",
+                groqUserPrompt = prompt,
+                jsonMode = false
+            )
+        }
+        val raw = (outcome as? HttpOutcome.Success)?.text?.trim()?.trim('"', '\'', '.', '!')
+        raw?.takeIf { it.isNotBlank() }?.take(48)
+    }
+
+    suspend fun planUiStep(
+        goal: String,
+        screenSummary: String,
+        stepIndex: Int,
+        stepHistory: List<String>,
+        apiKey: String,
+        backupApiKey: String = "",
+        screenshotBase64: String? = null,
+        learnedProcedures: String = ""
+    ): GeminiUiPlanResult =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank() && backupApiKey.isBlank()) {
+                return@withContext GeminiUiPlanResult.Error("Error: API key required.")
+            }
+
+            val prompt = buildString {
+                appendLine("Goal: $goal")
+                appendLine("Step: $stepIndex")
+                if (learnedProcedures.isNotBlank()) {
+                    appendLine(learnedProcedures)
+                }
+                if (stepHistory.isNotEmpty()) {
+                    appendLine("Previous steps:")
+                    stepHistory.takeLast(8).forEach { appendLine("- $it") }
+                }
+                appendLine("Current Screen UI Tree:")
+                appendLine(screenSummary)
+            }
+
+            val userParts = JSONArray().put(JSONObject().put("text", prompt))
+            if (!screenshotBase64.isNullOrBlank()) {
+                userParts.put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", screenshotBase64)
+                    )
+                )
+            }
+
+            val root = JSONObject()
+                .put(
+                    "systemInstruction",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", UI_PLANNER_PROMPT.trim()))
+                    )
+                )
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", userParts)
+                    )
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseMimeType", "application/json")
+                        .put("temperature", 0.1)
+                        .put("maxOutputTokens", 2048)
+                )
+
+            val httpResult = if (apiKey.isNotBlank()) {
+                executeWithFailover(
+                    primaryKey = apiKey,
+                    backupKey = backupApiKey,
+                    geminiJson = root.toString(),
+                    groqSystemPrompt = UI_PLANNER_PROMPT.trim(),
+                    groqUserPrompt = prompt
+                )
+            } else {
+                executeBackupProvider(
+                    backupKey = backupApiKey,
+                    geminiJson = root.toString(),
+                    groqSystemPrompt = UI_PLANNER_PROMPT.trim(),
+                    groqUserPrompt = prompt
+                )
+            }
+
+            when (httpResult) {
+                is HttpOutcome.Success -> parseUiStepDecision(httpResult.text)
+                is HttpOutcome.Failure -> GeminiUiPlanResult.Error(httpResult.message)
+            }
+        }
+
+    private sealed class HttpOutcome {
+        data class Success(val text: String) : HttpOutcome()
+        data class Failure(
+            val message: String,
+            val retryable: Boolean = false,
+            val rateLimited: Boolean = false,
+            val modelUnavailable: Boolean = false,
+            val serviceBusy: Boolean = false,
+            val authError: Boolean = false
+        ) : HttpOutcome()
+    }
+
+    private fun executeWithFailover(
+        primaryKey: String,
+        backupKey: String,
+        geminiJson: String,
+        groqSystemPrompt: String,
+        groqUserPrompt: String
+    ): HttpOutcome {
+        val primaryOutcome = if (primaryKey.isNotBlank()) {
+            executeGenerateContent(primaryKey, geminiJson, keyLabel = "Primary")
+        } else {
+            HttpOutcome.Failure("Error: No primary key.", retryable = true)
+        }
+        if (primaryOutcome is HttpOutcome.Success || backupKey.isBlank()) {
+            return primaryOutcome
+        }
+        val backupOutcome = executeBackupProvider(backupKey, geminiJson, groqSystemPrompt, groqUserPrompt)
+        return if (backupOutcome is HttpOutcome.Success) backupOutcome else backupOutcome
+    }
+
+    private fun executeBackupProvider(
+        backupKey: String,
+        geminiJson: String,
+        groqSystemPrompt: String,
+        groqUserPrompt: String,
+        jsonMode: Boolean = true
+    ): HttpOutcome {
+        val trimmed = backupKey.trim()
+        if (trimmed.isBlank()) return HttpOutcome.Failure("Error: No backup key configured.")
+        return if (trimmed.startsWith("gsk_", ignoreCase = true)) {
+            executeGroqCompletion(trimmed, groqSystemPrompt, groqUserPrompt, jsonMode)
+        } else {
+            executeGenerateContent(trimmed, geminiJson, keyLabel = "Backup")
+        }
+    }
+
+    private fun executeGroqCompletion(
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean = true
+    ): HttpOutcome {
+        var connection: HttpURLConnection? = null
+        val startNs = System.nanoTime()
+        return try {
+            val url = URL(GROQ_ENDPOINT)
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            val payload = JSONObject()
+                .put("model", GROQ_MODEL)
+                .put("temperature", 0.1)
+                .put(
+                    "messages",
+                    JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                        .put(JSONObject().put("role", "user").put("content", userPrompt))
+                )
+            if (jsonMode) {
+                payload.put("response_format", JSONObject().put("type", "json_object"))
+            }
+            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+            }.orEmpty()
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            lastLatencyMs = elapsedMs
+            lastNetworkSlow = elapsedMs > 3_800L
+            if (status !in 200..299) {
+                return HttpOutcome.Failure("Error: Backup AI unavailable.", retryable = true)
+            }
+            val text = JSONObject(body)
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content", "")
+                ?.trim()
+            if (text.isNullOrBlank()) HttpOutcome.Failure("Error: Empty AI response.")
+            else {
+                lastActiveModelLabel = "$GROQ_MODEL (Backup)"
+                HttpOutcome.Success(text)
+            }
+        } catch (_: Exception) {
+            lastNetworkSlow = true
+            HttpOutcome.Failure("Error: Network error.", retryable = true)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    internal fun orderedModelsForKey(apiKey: String): List<String> {
+        val fp = keyFingerprint(apiKey)
+        val sticky = stickyModelByKey[fp]
+        val discovered = discoveredModelsByKey[fp].orEmpty()
+        val combined = (FALLBACK_MODELS + discovered).distinct()
+        val base = if (sticky != null && sticky in combined) {
+            listOf(sticky) + combined.filterNot { it == sticky }
+        } else {
+            combined
+        }
+        val active = base.filterNot { isCoolingDown(apiKey, it) }
+        // If every model on this key cooled down, retry only the sticky/first one as a final probe
+        return if (active.isNotEmpty()) active else listOf(base.first())
+    }
+
+    private fun logDiag(msg: String) {
+        try {
+            android.util.Log.d("FreakyGemini", msg)
+        } catch (_: Throwable) {
+            // Safe no-op under local JVM unit tests.
+        }
+    }
+
+    private fun discoverGenerateContentModels(apiKey: String): List<String> {
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey")
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 8_000
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                logDiag("discoverModels status=$code")
+                return emptyList()
+            }
+            val body = BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val arr = JSONObject(body).optJSONArray("models") ?: return emptyList()
+            val candidates = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val methods = item.optJSONArray("supportedGenerationMethods") ?: continue
+                var supportsGenerate = false
+                for (m in 0 until methods.length()) {
+                    if (methods.optString(m) == "generateContent") {
+                        supportsGenerate = true
+                        break
+                    }
+                }
+                if (!supportsGenerate) continue
+                val id = item.optString("name", "").removePrefix("models/").trim()
+                val lower = id.lowercase()
+                if (id.isBlank() ||
+                    lower.contains("embedding") ||
+                    lower.contains("tts") ||
+                    lower.contains("image") ||
+                    lower.contains("robotics") ||
+                    lower.contains("computer-use") ||
+                    lower.contains("deep-research")
+                ) continue
+                candidates.add(id)
+            }
+            val sorted = candidates.sortedWith(
+                compareBy<String>(
+                    { !it.contains("flash-lite", ignoreCase = true) },
+                    { !it.contains("flash", ignoreCase = true) },
+                    { it.contains("exp", ignoreCase = true) }
+                )
+            )
+            if (sorted.isNotEmpty()) {
+                discoveredModelsByKey[keyFingerprint(apiKey)] = sorted
+                logDiag("discovered=${sorted.take(8)}")
+            }
+            sorted
+        } catch (e: Exception) {
+            logDiag("discoverModels err=${e.javaClass.simpleName}")
+            emptyList()
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun executeGenerateContent(
+        apiKey: String,
+        requestJson: String,
+        keyLabel: String = "Primary"
+    ): HttpOutcome {
+        val fp = keyFingerprint(apiKey)
+        var lastFailure: HttpOutcome.Failure = HttpOutcome.Failure("Error: Request failed.")
+        val initialModels = orderedModelsForKey(apiKey)
+        for (model in initialModels) {
+            val outcome = executeSingleModel(model, apiKey, requestJson, keyLabel = keyLabel)
+            if (outcome is HttpOutcome.Success) {
+                stickyModelByKey[fp] = model
+                lastActiveModelLabel = "$model ($keyLabel)"
+                return outcome
+            }
+            val failure = outcome as HttpOutcome.Failure
+            lastFailure = failure
+            if (stickyModelByKey[fp] == model) {
+                stickyModelByKey.remove(fp)
+            }
+            if (failure.authError) {
+                // Invalid/unauthorized key: immediately switch to backup key instead of trying more models on this key
+                return failure
+            }
+            if (failure.rateLimited) {
+                markCooldown(apiKey, model, 60_000L)
+            } else if (failure.modelUnavailable) {
+                markCooldown(apiKey, model, 600_000L)
+            } else if (failure.serviceBusy) {
+                markCooldown(apiKey, model, 20_000L)
+            }
+            if (!failure.retryable) {
+                return failure
+            }
+        }
+        // If static models all failed on this key, dynamically query /v1beta/models once for this key and try newly discovered ones.
+        if (!discoveredModelsByKey.containsKey(fp)) {
+            val discovered = discoverGenerateContentModels(apiKey)
+                .filterNot { it in initialModels || isCoolingDown(apiKey, it) }
+            for (model in discovered.take(5)) {
+                val outcome = executeSingleModel(model, apiKey, requestJson, keyLabel = keyLabel)
+                if (outcome is HttpOutcome.Success) {
+                    stickyModelByKey[fp] = model
+                    lastActiveModelLabel = "$model ($keyLabel)"
+                    return outcome
+                }
+                val failure = outcome as HttpOutcome.Failure
+                lastFailure = failure
+                if (failure.authError) return failure
+                if (failure.rateLimited) markCooldown(apiKey, model, 60_000L)
+                else if (failure.modelUnavailable) markCooldown(apiKey, model, 600_000L)
+                else if (failure.serviceBusy) markCooldown(apiKey, model, 20_000L)
+                if (!failure.retryable) return failure
+            }
+        }
+        return lastFailure
+    }
+
+    private fun executeSingleModel(
+        model: String,
+        apiKey: String,
+        requestJson: String,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
+        keyLabel: String = ""
+    ): HttpOutcome {
+        var connection: HttpURLConnection? = null
+        val startNs = System.nanoTime()
+        return try {
+            val url = URL("${endpointFor(model)}?key=$apiKey")
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = readTimeoutMs
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+
+            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(requestJson)
+                writer.flush()
+            }
+
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader ->
+                    reader.readText()
+                }
+            }.orEmpty()
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            lastLatencyMs = elapsedMs
+            lastNetworkSlow = elapsedMs > 3_800L
+            logDiag("key=$keyLabel model=$model status=$status latency=${elapsedMs}ms")
+
+            if (status !in 200..299) {
+                return mapHttpError(status, body)
+            }
+
+            val text = extractResponseText(body)
+                ?: return HttpOutcome.Failure("Error: Empty response.", retryable = true)
+            HttpOutcome.Success(text)
+        } catch (e: java.net.SocketTimeoutException) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            lastLatencyMs = elapsedMs.coerceAtLeast(readTimeoutMs.toLong())
+            lastNetworkSlow = true
+            logDiag("key=$keyLabel model=$model timeout=${lastLatencyMs}ms")
+            HttpOutcome.Failure("Error: Low network timeout.", retryable = true)
+        } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            lastLatencyMs = elapsedMs
+            lastNetworkSlow = true
+            logDiag("key=$keyLabel model=$model err=${e.javaClass.simpleName} latency=${elapsedMs}ms")
+            HttpOutcome.Failure("Error: Network error.", retryable = true)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    internal fun buildRequestPayload(
+        userInput: String,
+        history: List<FreakyChatMessage> = emptyList(),
+        memoryBlock: String = ""
+    ): String {
+        val root = JSONObject()
+        val instruction = if (memoryBlock.isBlank()) {
+            SYSTEM_PROMPT.trim()
+        } else {
+            "${SYSTEM_PROMPT.trim()}\n\n$memoryBlock"
+        }
+        root.put(
+            "systemInstruction",
+            JSONObject().put(
+                "parts",
+                JSONArray().put(JSONObject().put("text", instruction))
+            )
+        )
+        val contents = JSONArray()
+        history.filter { !it.isError && it.text.isNotBlank() }
+            .takeLast(8)
+            .forEach { msg ->
+                contents.put(
+                    JSONObject()
+                        .put("role", if (msg.isUser) "user" else "model")
+                        .put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                )
+            }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", userInput)))
+        )
+        root.put("contents", contents)
+        root.put(
+            "generationConfig",
+            JSONObject()
+                .put("responseMimeType", "application/json")
+                .put("temperature", 0.2)
+        )
+        return root.toString()
+    }
+
+    internal fun extractResponseText(apiResponseBody: String): String? {
+        val json = JSONObject(apiResponseBody)
+        val candidates = json.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
+        val content = candidates.getJSONObject(0).optJSONObject("content") ?: return null
+        val parts = content.optJSONArray("parts") ?: return null
+        for (i in 0 until parts.length()) {
+            val text = parts.getJSONObject(i).optString("text", "")
+            if (text.isNotBlank()) return text
+        }
+        return null
+    }
+
+    internal fun parseStructuredCommand(rawJsonText: String): GeminiRouteResult {
+        return try {
+            val cleaned = stripMarkdownFences(rawJsonText)
+            val obj = JSONObject(cleaned)
+            val action = obj.optString("action", "CHAT").uppercase().trim()
+            val reply = obj.optString("reply", "").trim()
+            val target = obj.optString("target", "").trim()
+            val operation = obj.optString("operation", "").trim()
+            val levelPercent = obj.optInt("levelPercent", -1)
+            val title = obj.optString("title", "").trim()
+            val location = obj.optString("location", "").trim()
+            val message = obj.optString("message", "").trim()
+
+            val command = when (action) {
+                "OPEN_APP" -> {
+                    val appName = obj.optString("appName", "").trim()
+                    if (appName.isBlank()) {
+                        FreakyCommand(FreakyCommandType.CHAT, reply = reply.ifBlank { "Which app should I open?" })
+                    } else {
+                        FreakyCommand(FreakyCommandType.OPEN_APP, appName = appName, reply = reply)
+                    }
+                }
+                "SET_ALARM" -> FreakyCommand(
+                    type = FreakyCommandType.SET_ALARM,
+                    hour = obj.optInt("hour", -1).coerceIn(-1, 23),
+                    minute = obj.optInt("minute", 0).coerceIn(0, 59),
+                    message = message,
+                    reply = reply
+                )
+                "SET_TIMER" -> FreakyCommand(
+                    type = FreakyCommandType.SET_TIMER,
+                    durationSeconds = obj.optInt("seconds", 0).coerceAtLeast(0),
+                    message = message,
+                    reply = reply
+                )
+                "FLASHLIGHT" -> FreakyCommand(
+                    type = FreakyCommandType.FLASHLIGHT,
+                    enabled = obj.optBoolean("enabled", true),
+                    reply = reply
+                )
+                "DEVICE_TOGGLE" -> FreakyCommand(
+                    type = FreakyCommandType.DEVICE_TOGGLE,
+                    target = target.ifBlank { obj.optString("appName", "").trim() },
+                    enabled = obj.optBoolean("enabled", true),
+                    reply = reply
+                )
+                "VOLUME" -> FreakyCommand(
+                    type = FreakyCommandType.VOLUME,
+                    target = target.ifBlank { "media" },
+                    operation = operation.ifBlank { "up" },
+                    levelPercent = levelPercent,
+                    reply = reply
+                )
+                "BRIGHTNESS" -> FreakyCommand(
+                    type = FreakyCommandType.BRIGHTNESS,
+                    operation = operation.ifBlank { "set" },
+                    levelPercent = levelPercent,
+                    reply = reply
+                )
+                "DND" -> FreakyCommand(
+                    type = FreakyCommandType.DND,
+                    enabled = obj.optBoolean("enabled", true),
+                    reply = reply
+                )
+                "RINGER_MODE" -> FreakyCommand(
+                    type = FreakyCommandType.RINGER_MODE,
+                    target = target.ifBlank { operation.ifBlank { "normal" } },
+                    reply = reply
+                )
+                "MEDIA" -> FreakyCommand(
+                    type = FreakyCommandType.MEDIA,
+                    operation = operation.ifBlank { target.ifBlank { "play_pause" } },
+                    reply = reply
+                )
+                "GLOBAL_ACTION" -> FreakyCommand(
+                    type = FreakyCommandType.GLOBAL_ACTION,
+                    target = target.ifBlank { operation },
+                    reply = reply
+                )
+                "OPEN_SETTINGS" -> FreakyCommand(
+                    type = FreakyCommandType.OPEN_SETTINGS,
+                    target = target.ifBlank { "general" },
+                    reply = reply
+                )
+                "WEB_SEARCH" -> FreakyCommand(
+                    type = FreakyCommandType.WEB_SEARCH,
+                    target = target.ifBlank { message },
+                    appName = obj.optString("appName", "").trim(),
+                    reply = reply
+                )
+                "WEB_ANSWER" -> FreakyCommand(
+                    type = FreakyCommandType.WEB_ANSWER,
+                    target = target.ifBlank { message },
+                    reply = reply
+                )
+                "WIFI_INFO" -> FreakyCommand(
+                    type = FreakyCommandType.WIFI_INFO,
+                    reply = reply
+                )
+                "QR_SCANNER" -> FreakyCommand(
+                    type = FreakyCommandType.QR_SCANNER,
+                    reply = reply
+                )
+                "MEMORY_SAVE" -> FreakyCommand(
+                    type = FreakyCommandType.MEMORY_SAVE,
+                    target = target,
+                    message = message,
+                    reply = reply
+                )
+                "MEMORY_RECALL" -> FreakyCommand(
+                    type = FreakyCommandType.MEMORY_RECALL,
+                    target = target,
+                    reply = reply
+                )
+                "LEARN_PROCEDURE" -> FreakyCommand(
+                    type = FreakyCommandType.LEARN_PROCEDURE,
+                    target = target.ifBlank { obj.optString("appName", "app workflow") },
+                    message = message.ifBlank { reply },
+                    reply = reply
+                )
+                "MEDIA_COUNT" -> FreakyCommand(
+                    type = FreakyCommandType.MEDIA_COUNT,
+                    reply = reply
+                )
+                "EMAIL" -> FreakyCommand(
+                    type = FreakyCommandType.EMAIL,
+                    target = target,
+                    title = title,
+                    message = message,
+                    reply = reply
+                )
+                "CALENDAR_EVENT" -> FreakyCommand(
+                    type = FreakyCommandType.CALENDAR_EVENT,
+                    title = title.ifBlank { message },
+                    location = location,
+                    message = message,
+                    reply = reply
+                )
+                "TAKE_PHOTO" -> FreakyCommand(
+                    type = FreakyCommandType.TAKE_PHOTO,
+                    enabled = obj.optBoolean("enabled", false),
+                    reply = reply
+                )
+                "CALL" -> FreakyCommand(
+                    type = FreakyCommandType.CALL,
+                    phoneNumber = obj.optString("phoneNumber", "").trim(),
+                    contactQuery = obj.optString("contactQuery", "").trim(),
+                    reply = reply
+                )
+                "SMS" -> FreakyCommand(
+                    type = FreakyCommandType.SMS,
+                    phoneNumber = obj.optString("phoneNumber", "").trim(),
+                    contactQuery = obj.optString("contactQuery", "").trim(),
+                    message = message,
+                    reply = reply
+                )
+                "READ_NOTIFICATIONS" -> FreakyCommand(
+                    type = FreakyCommandType.READ_NOTIFICATIONS,
+                    target = target.ifBlank { obj.optString("appName", "").trim() },
+                    reply = reply
+                )
+                "REPLY_NOTIFICATION" -> FreakyCommand(
+                    type = FreakyCommandType.REPLY_NOTIFICATION,
+                    target = target.ifBlank { obj.optString("contactQuery", "").trim() },
+                    message = message,
+                    reply = reply
+                )
+                "WAKE_WORD" -> FreakyCommand(
+                    type = FreakyCommandType.WAKE_WORD,
+                    enabled = obj.optBoolean("enabled", true),
+                    reply = reply
+                )
+                "UI_TASK" -> FreakyCommand(
+                    type = FreakyCommandType.UI_TASK,
+                    message = message.ifBlank { reply },
+                    appName = obj.optString("appName", "").trim(),
+                    reply = reply
+                )
+                "OFFSCREEN_TASK" -> FreakyCommand(
+                    type = FreakyCommandType.OFFSCREEN_TASK,
+                    message = message.ifBlank { reply },
+                    appName = obj.optString("appName", "").trim(),
+                    reply = reply
+                )
+                else -> FreakyCommand(
+                    type = FreakyCommandType.CHAT,
+                    reply = reply.ifBlank { "I heard you, but I'm not sure how to respond." }
+                )
+            }
+            GeminiRouteResult.Success(command)
+        } catch (_: Exception) {
+            GeminiRouteResult.Error("Error: Invalid AI response.")
+        }
+    }
+
+    internal fun parseUiStepDecision(rawJsonText: String): GeminiUiPlanResult {
+        val cleaned = stripMarkdownFences(rawJsonText)
+        return try {
+            val obj = JSONObject(cleaned)
+            val step = UiStepDecision(
+                action = obj.optString("action", "fail").lowercase().trim(),
+                nodeIndex = obj.optInt("nodeIndex", -1),
+                x = obj.optInt("x", -1),
+                y = obj.optInt("y", -1),
+                text = obj.optString("text", ""),
+                direction = obj.optString("direction", "down").lowercase().trim(),
+                appName = obj.optString("appName", "").trim(),
+                reason = obj.optString("reason", "").trim()
+            )
+            GeminiUiPlanResult.Success(step)
+        } catch (e: Exception) {
+            // Recover gracefully if response was truncated after emitting "action"
+            val actionMatch = Regex("\"action\"\\s*:\\s*\"([a-z_]+)\"", RegexOption.IGNORE_CASE).find(cleaned)
+            val extractedAction = actionMatch?.groupValues?.get(1)?.lowercase()?.trim()
+            if (extractedAction == "wait" || extractedAction == "back" || extractedAction == "home") {
+                GeminiUiPlanResult.Success(
+                    UiStepDecision(action = extractedAction, reason = "Continuing...")
+                )
+            } else {
+                GeminiUiPlanResult.Error("Error: Failed to plan next step.")
+            }
+        }
+    }
+
+    private fun stripMarkdownFences(raw: String): String {
+        return raw
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+    }
+
+    private fun mapHttpError(status: Int, body: String): HttpOutcome.Failure {
+        return when (status) {
+            400, 401, 403 -> HttpOutcome.Failure("Error: Invalid API key.", authError = true)
+            404 -> HttpOutcome.Failure("Error: Model unavailable.", retryable = true, modelUnavailable = true)
+            429 -> HttpOutcome.Failure(
+                "Error: Rate limit reached.",
+                retryable = true,
+                rateLimited = true
+            )
+            500, 502, 503, 504 -> HttpOutcome.Failure(
+                "Error: Service temporarily busy.",
+                retryable = true,
+                serviceBusy = true
+            )
+            else -> HttpOutcome.Failure("Error: Request failed ($status).")
+        }
+    }
+}

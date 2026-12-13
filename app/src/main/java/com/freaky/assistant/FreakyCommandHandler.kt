@@ -1,0 +1,910 @@
+package com.freaky.assistant
+
+enum class FreakyCommandType {
+    OPEN_APP,
+    SET_ALARM,
+    SET_TIMER,
+    FLASHLIGHT,
+    DEVICE_TOGGLE,
+    VOLUME,
+    BRIGHTNESS,
+    DND,
+    RINGER_MODE,
+    MEDIA,
+    GLOBAL_ACTION,
+    OPEN_SETTINGS,
+    WEB_SEARCH,
+    WEB_ANSWER,
+    YOUTUBE_SEARCH,
+    WIFI_INFO,
+    QR_SCANNER,
+    MEMORY_SAVE,
+    MEMORY_RECALL,
+    LEARN_PROCEDURE,
+    EMAIL,
+    CALENDAR_EVENT,
+    TAKE_PHOTO,
+    MEDIA_COUNT,
+    CALL,
+    SMS,
+    READ_NOTIFICATIONS,
+    REPLY_NOTIFICATION,
+    WAKE_WORD,
+    UI_TASK,
+    OFFSCREEN_TASK,
+    CHAT,
+    UNKNOWN
+}
+
+data class FreakyCommand(
+    val type: FreakyCommandType,
+    val appName: String = "",
+    val hour: Int = -1,
+    val minute: Int = 0,
+    val durationSeconds: Int = 0,
+    val enabled: Boolean = true,
+    val phoneNumber: String = "",
+    val contactQuery: String = "",
+    val message: String = "",
+    val reply: String = "",
+    val target: String = "",
+    val operation: String = "",
+    val levelPercent: Int = -1,
+    val title: String = "",
+    val location: String = ""
+)
+
+object FreakyCommandHandler {
+
+    private val commandPrefixes = listOf(
+        "open up",
+        "show me",
+        "could you",
+        "can you",
+        "launch",
+        "start",
+        "open",
+        "go to",
+        "run"
+    )
+
+    private val actionSuffixes = listOf(
+        "open pannunga please",
+        "open pannunga",
+        "launch pannunga",
+        "start pannunga",
+        "open pannuda",
+        "launch pannu",
+        "start pannu",
+        "open pannu",
+        "pannunga",
+        "pannuda",
+        "pannu",
+        "thiranthu vidu",
+        "thiranthu",
+        "launch",
+        "start",
+        "open",
+        "thira",
+        "kaatu",
+        "kattu"
+    ).sortedByDescending { it.length }
+
+    private val removableParticles = listOf(
+        " ah",
+        " a",
+        " va",
+        " da"
+    )
+
+    private val introductions = listOf(
+        "hey freaky",
+        "hi freaky",
+        "hello freaky",
+        "freaky"
+    )
+
+    private val politePrefixes = listOf(
+        "please",
+        "can you",
+        "could you",
+        "would you"
+    )
+
+    private val appQueryFillerWords = listOf(
+        "my",
+        "the",
+        "default",
+        "preferred",
+        "app",
+        "application",
+        "please",
+        "ah",
+        "a",
+        "va"
+    )
+
+    private val appRequestPhrases = listOf(
+        "default browser",
+        "my browser",
+        "preferred browser",
+        "browser app",
+        "internet browser",
+        "default gallery",
+        "my default gallery",
+        "my gallery",
+        "default photos",
+        "my photos",
+        "photos app",
+        "gallery app",
+        "albums app",
+        "default music",
+        "my default music",
+        "my music",
+        "music app",
+        "music player",
+        "audio player",
+        "default messaging",
+        "my messages",
+        "my messaging app",
+        "messaging app",
+        "messages app",
+        "chat app",
+        "default video",
+        "my video app",
+        "video app",
+        "video player",
+        "default camera",
+        "my camera",
+        "camera app",
+        "default maps",
+        "my maps",
+        "maps app",
+        "navigation app"
+    )
+
+    private val onPattern = Regex("""\b(on|enable|activate|start|podu|on pannu)\b""")
+    private val offPattern = Regex("""\b(off|disable|deactivate|stop|close|turn\s+off|off pannu)\b""")
+
+    fun detectCommand(input: String): FreakyCommand {
+        val cleaned = stripWakeAndPolite(input)
+        if (cleaned.isBlank()) {
+            return unknown()
+        }
+
+        // Things the user teaches Freaky, and asking them back, resolve on-device.
+        detectLearnedProcedure(cleaned)?.let { return it }
+        detectMemorySave(cleaned)?.let { return it }
+        detectMemoryRecall(cleaned)?.let { return it }
+
+        // Fast direct YouTube app search (handles both "song in youtube" and "open youtube and search ...")
+        detectYouTubeSearch(cleaned)?.let { return it }
+
+        // Direct Android Settings search -> UI_TASK so Freaky actually opens Settings and searches inside it.
+        detectSettingsSearch(cleaned)?.let { return it }
+
+        // Compound multi-step prompts (e.g. "open whatsapp and turn off read receipts")
+        // skip local single-intent shortcuts so Gemini can route them as UI_TASK or rich intents.
+        if (looksLikeMultiStepPrompt(cleaned)) {
+            return unknown()
+        }
+
+        // 1. Direct deterministic system & device controls
+        detectFlashlight(cleaned)?.let { return it }
+        detectQrScanner(cleaned)?.let { return it }
+        detectWifiInfo(cleaned)?.let { return it }
+        detectDnd(cleaned)?.let { return it }
+        detectDeviceToggle(cleaned)?.let { return it }
+        detectVolume(cleaned)?.let { return it }
+        detectRingerMode(cleaned)?.let { return it }
+        detectBrightness(cleaned)?.let { return it }
+        detectMedia(cleaned)?.let { return it }
+        detectGlobalAction(cleaned)?.let { return it }
+        detectOpenSettings(cleaned)?.let { return it }
+        detectTimer(cleaned)?.let { return it }
+        detectAlarm(cleaned)?.let { return it }
+        detectCall(cleaned)?.let { return it }
+        detectSms(cleaned)?.let { return it }
+        detectNotificationCommands(cleaned)?.let { return it }
+        detectWakeWordCommands(cleaned)?.let { return it }
+        detectMediaCount(cleaned)?.let { return it }
+        detectWebSearch(cleaned)?.let { return it }
+
+        // 2. App opening commands (English + Tanglish)
+        val openApp = detectOpenApp(cleaned)
+        if (openApp.type != FreakyCommandType.UNKNOWN) return openApp
+
+        // 3. Plain factual lookups go straight to grounded search, skipping a whole
+        //    routing round trip to the model.
+        detectFactLookup(cleaned)?.let { return it }
+
+        return unknown()
+    }
+
+    /**
+     * Strips wake words, polite intros, opening/closing action verbs, and filler
+     * words so app matching and command parsing share one normalization path.
+     */
+    fun normalizeAppQuery(input: String): String {
+        var query = stripWakeAndPolite(input)
+
+        val prefix = commandPrefixes.firstOrNull { query.startsWith("$it ") }
+        if (prefix != null) {
+            query = query.removePrefix(prefix).trim()
+        }
+
+        query = stripActionSuffixesAndParticles(query)
+
+        appQueryFillerWords.forEach { word ->
+            query = query.replace(Regex("""\b${Regex.escape(word)}\b"""), " ")
+        }
+
+        return query.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun looksLikeMultiStepPrompt(cleaned: String): Boolean {
+        return cleaned.contains(" and then ") ||
+            cleaned.contains(" then ") ||
+            cleaned.contains(" website") ||
+            cleaned.contains("offscreen") ||
+            cleaned.contains("off-screen") ||
+            cleaned.contains("virtual display") ||
+            cleaned.contains("in background") ||
+            cleaned.contains("in the background") ||
+            Regex("""\bin\s+(brave|chrome|firefox|opera|edge|safari|youtube|whatsapp|instagram|telegram|spotify|settings|play\s*store)\b""")
+                .containsMatchIn(cleaned) ||
+            Regex("""\band\s+(open|turn|go|look|find|check|set|change|enable|disable|send|scroll|tap|click|search|play)\b""")
+                .containsMatchIn(cleaned)
+    }
+
+    private fun stripWakeAndPolite(input: String): String {
+        var text = input
+            .lowercase()
+            .trim()
+            .replace(Regex("[!?]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        introductions.forEach { phrase ->
+            if (text == phrase) return ""
+            if (text.startsWith("$phrase ") || text.startsWith("$phrase,")) {
+                text = text.removePrefix(phrase).trimStart(',', ' ').trim()
+            }
+        }
+
+        var strippedPolite = true
+        while (strippedPolite) {
+            strippedPolite = false
+            politePrefixes.forEach { phrase ->
+                if (text.startsWith("$phrase ")) {
+                    text = text.removePrefix(phrase).trim()
+                    strippedPolite = true
+                }
+            }
+        }
+
+        return text
+    }
+
+    private fun stripActionSuffixesAndParticles(input: String): String {
+        var command = input.replace(".", " ").replace(",", " ").replace(Regex("\\s+"), " ").trim()
+        var changed = true
+        while (changed) {
+            changed = false
+
+            removableParticles.forEach { particle ->
+                if (command.endsWith(particle)) {
+                    command = command.removeSuffix(particle).trim()
+                    changed = true
+                }
+            }
+
+            val suffix = actionSuffixes.firstOrNull { action ->
+                command == action || command.endsWith(" $action")
+            }
+            if (suffix != null) {
+                command = command.removeSuffix(suffix).trim()
+                changed = true
+            }
+        }
+
+        return command.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun detectOpenApp(cleaned: String): FreakyCommand {
+        val noDots = cleaned.replace(Regex("[.,]+"), " ").replace(Regex("\\s+"), " ").trim()
+        if (appRequestPhrases.any { phrase ->
+                Regex("""\b${Regex.escape(phrase)}\b""").containsMatchIn(noDots)
+            }
+        ) {
+            return FreakyCommand(type = FreakyCommandType.OPEN_APP, appName = noDots)
+        }
+
+        var command = noDots
+        val prefix = commandPrefixes.firstOrNull { command.startsWith("$it ") }
+        val hadPrefix = prefix != null
+        if (prefix != null) {
+            command = command.removePrefix(prefix).trim()
+        }
+
+        val repeatedCommand = Regex("""^(.+?)\s+(?:open|launch|start)\s+\1$""")
+        val repeatedMatch = repeatedCommand.matchEntire(command)
+        val hadRepeatedAction = repeatedMatch != null
+        if (repeatedMatch != null) {
+            command = repeatedMatch.groupValues[1].trim()
+        }
+
+        val beforeSuffix = command
+        command = stripActionSuffixesAndParticles(command)
+        val hadSuffix = command != beforeSuffix
+
+        if (command.isBlank() || (!hadPrefix && !hadSuffix && !hadRepeatedAction)) {
+            return unknown()
+        }
+
+        // Long or descriptive open phrases (e.g. "open YouTube website in brave", "open my last photo")
+        // should be routed to Gemini instead of failing app-name lookup.
+        val wordCount = command.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+        if (wordCount > 3 ||
+            Regex("""\b(website|search|history|page|video|song|photo|image|unread|usage|setting|settings|in|on|for|with|and)\b""")
+                .containsMatchIn(command)
+        ) {
+            return unknown()
+        }
+
+        return FreakyCommand(type = FreakyCommandType.OPEN_APP, appName = command)
+    }
+
+    private fun detectFlashlight(cleaned: String): FreakyCommand? {
+        val hasTorchWord = Regex("""\b(flashlight|torch|flash light)\b""").containsMatchIn(cleaned)
+        if (!hasTorchWord) return null
+
+        return when {
+            offPattern.containsMatchIn(cleaned) || cleaned.contains("aana") || cleaned.contains("podathe") ->
+                FreakyCommand(FreakyCommandType.FLASHLIGHT, enabled = false)
+            onPattern.containsMatchIn(cleaned) ->
+                FreakyCommand(FreakyCommandType.FLASHLIGHT, enabled = true)
+            else -> null
+        }
+    }
+
+    private fun detectDnd(cleaned: String): FreakyCommand? {
+        val hasDnd = Regex("""\b(do not disturb|dnd)\b""").containsMatchIn(cleaned)
+        if (!hasDnd) return null
+        val enabled = when {
+            offPattern.containsMatchIn(cleaned) -> false
+            onPattern.containsMatchIn(cleaned) -> true
+            else -> return null
+        }
+        return FreakyCommand(FreakyCommandType.DND, enabled = enabled)
+    }
+
+    private fun detectDeviceToggle(cleaned: String): FreakyCommand? {
+        if (cleaned.contains("settings") || cleaned.contains("setting")) return null
+
+        val target = when {
+            Regex("""\b(bluetooth|blue\s+tooth)\b""").containsMatchIn(cleaned) -> "bluetooth"
+            Regex("""\b(wi-fi|wifi|wi\s+fi|wlan)\b""").containsMatchIn(cleaned) -> "wifi"
+            Regex("""\b(mobile data|cellular data|cellular)\b""").containsMatchIn(cleaned) -> "mobile_data"
+            Regex("""\b(airplane mode|flight mode|airplane)\b""").containsMatchIn(cleaned) -> "airplane_mode"
+            Regex("""\b(hotspot|hot\s+spot|personal hotspot)\b""").containsMatchIn(cleaned) -> "hotspot"
+            Regex("""\b(auto rotate|auto-rotate|screen rotation|rotation)\b""").containsMatchIn(cleaned) -> "auto_rotate"
+            Regex("""\b(battery saver|power saving|power saver)\b""").containsMatchIn(cleaned) -> "battery_saver"
+            Regex("""\b(dark mode|dark theme)\b""").containsMatchIn(cleaned) -> "dark_mode"
+            Regex("""\b(extra\s*dim|reduce\s+bright\s+colors|dim\s+screen\s+more)\b""").containsMatchIn(cleaned) -> "extra_dim"
+            Regex("""\b(location|gps)\b""").containsMatchIn(cleaned) -> "location"
+            Regex("""\bnfc\b""").containsMatchIn(cleaned) -> "nfc"
+            else -> return null
+        }
+
+        val enabled = when {
+            offPattern.containsMatchIn(cleaned) || cleaned.contains("turn off") || cleaned.contains("switch off") -> false
+            onPattern.containsMatchIn(cleaned) || cleaned.contains("turn on") || cleaned.contains("switch on") -> true
+            else -> return null
+        }
+
+        return FreakyCommand(
+            type = FreakyCommandType.DEVICE_TOGGLE,
+            target = target,
+            enabled = enabled
+        )
+    }
+
+    private fun detectVolume(cleaned: String): FreakyCommand? {
+        if (!cleaned.contains("volume") &&
+            !Regex("""^(mute|unmute)\b""").containsMatchIn(cleaned)
+        ) {
+            return null
+        }
+
+        val stream = when {
+            cleaned.contains("ring") || cleaned.contains("ringer") -> "ring"
+            cleaned.contains("alarm") -> "alarm"
+            cleaned.contains("notification") -> "notification"
+            cleaned.contains("call") -> "call"
+            else -> "media"
+        }
+
+        val percentMatch = Regex("""\b(\d{1,3})\s*%?\b""").find(cleaned)
+        val pct = percentMatch?.groupValues?.get(1)?.toIntOrNull()
+        if (pct != null && cleaned.contains("volume")) {
+            return FreakyCommand(
+                type = FreakyCommandType.VOLUME,
+                target = stream,
+                operation = "set",
+                levelPercent = pct.coerceIn(0, 100)
+            )
+        }
+
+        val operation = when {
+            Regex("""\bunmute\b""").containsMatchIn(cleaned) -> "unmute"
+            Regex("""\bmute\b""").containsMatchIn(cleaned) -> "mute"
+            Regex("""\b(max|full|100)\b""").containsMatchIn(cleaned) -> "max"
+            Regex("""\b(down|lower|decrease|reduce|kammi|kurai)\b""").containsMatchIn(cleaned) -> "down"
+            Regex("""\b(up|raise|increase|louder|higher|ethi|kootu)\b""").containsMatchIn(cleaned) -> "up"
+            else -> return null
+        }
+
+        return FreakyCommand(
+            type = FreakyCommandType.VOLUME,
+            target = stream,
+            operation = operation
+        )
+    }
+
+    private fun detectRingerMode(cleaned: String): FreakyCommand? {
+        return when {
+            Regex("""\b(silent mode|phone silent|put phone on silent|set to silent)\b""").containsMatchIn(cleaned) ->
+                FreakyCommand(FreakyCommandType.RINGER_MODE, target = "silent")
+            Regex("""\b(vibrate mode|vibration mode|put phone on vibrate)\b""").containsMatchIn(cleaned) ->
+                FreakyCommand(FreakyCommandType.RINGER_MODE, target = "vibrate")
+            Regex("""\b(ring mode|normal sound|sound on)\b""").containsMatchIn(cleaned) ->
+                FreakyCommand(FreakyCommandType.RINGER_MODE, target = "normal")
+            else -> null
+        }
+    }
+
+    private fun detectBrightness(cleaned: String): FreakyCommand? {
+        if (!cleaned.contains("brightness")) return null
+
+        if (cleaned.contains("auto") || cleaned.contains("adaptive")) {
+            return FreakyCommand(FreakyCommandType.BRIGHTNESS, operation = "auto")
+        }
+
+        val percentMatch = Regex("""\b(\d{1,3})\s*%?\b""").find(cleaned)
+        val pct = percentMatch?.groupValues?.get(1)?.toIntOrNull()
+        if (pct != null) {
+            return FreakyCommand(
+                type = FreakyCommandType.BRIGHTNESS,
+                operation = "set",
+                levelPercent = pct.coerceIn(5, 100)
+            )
+        }
+
+        val operation = when {
+            Regex("""\b(max|full)\b""").containsMatchIn(cleaned) -> "max"
+            Regex("""\b(min|minimum|lowest)\b""").containsMatchIn(cleaned) -> "min"
+            Regex("""\b(down|lower|decrease|dim|reduce)\b""").containsMatchIn(cleaned) -> "down"
+            Regex("""\b(up|raise|increase|brighter)\b""").containsMatchIn(cleaned) -> "up"
+            else -> return null
+        }
+        return FreakyCommand(FreakyCommandType.BRIGHTNESS, operation = operation)
+    }
+
+    private fun detectMedia(cleaned: String): FreakyCommand? {
+        val action = when {
+            Regex("""\b(pause\s+(?:the\s+)?(?:music|song|video|media|playback)|pause music)\b""").containsMatchIn(cleaned) -> "pause"
+            Regex("""\b(play\s+(?:the\s+)?(?:music|song|media)|resume\s+(?:music|playback))\b""").containsMatchIn(cleaned) -> "play"
+            Regex("""\b(next\s+(?:song|track|music)|skip\s+(?:song|track))\b""").containsMatchIn(cleaned) -> "next"
+            Regex("""\b(previous\s+(?:song|track|music)|prev\s+track)\b""").containsMatchIn(cleaned) -> "previous"
+            Regex("""\b(stop\s+(?:the\s+)?(?:music|song|playback))\b""").containsMatchIn(cleaned) -> "stop"
+            else -> return null
+        }
+        return FreakyCommand(FreakyCommandType.MEDIA, operation = action)
+    }
+
+    private fun detectGlobalAction(cleaned: String): FreakyCommand? {
+        val action = when {
+            Regex("""\b(take\s+(?:a\s+)?screenshot|screenshot)\b""").containsMatchIn(cleaned) -> "screenshot"
+            Regex("""\b(go\s+home|home\s+screen)\b""").containsMatchIn(cleaned) -> "home"
+            Regex("""\b(go\s+back|press\s+back)\b""").containsMatchIn(cleaned) -> "back"
+            Regex("""\b(recent\s+apps|recents)\b""").containsMatchIn(cleaned) -> "recents"
+            Regex("""\b(open\s+quick\s+settings|show\s+quick\s+settings|quick\s+settings)\b""").containsMatchIn(cleaned) -> "quick_settings"
+            Regex("""\b(open\s+notifications|show\s+notifications|notification\s+panel|notification\s+shade)\b""").containsMatchIn(cleaned) -> "notifications"
+            Regex("""\b(lock\s+(?:the\s+|my\s+)?(?:phone|screen))\b""").containsMatchIn(cleaned) -> "lock_screen"
+            else -> return null
+        }
+        return FreakyCommand(FreakyCommandType.GLOBAL_ACTION, target = action)
+    }
+
+    private fun detectOpenSettings(cleaned: String): FreakyCommand? {
+        if (cleaned.contains("notification history")) {
+            return FreakyCommand(FreakyCommandType.OPEN_SETTINGS, target = "notification_history")
+        }
+        if (cleaned.contains("data usage")) {
+            return FreakyCommand(FreakyCommandType.OPEN_SETTINGS, target = "data_usage")
+        }
+        if (!cleaned.contains("setting")) return null
+        if (cleaned.contains(" and ") ||
+            Regex("""\b(search|find|look\s+up|look\s+for|change|check|wireless\s+debug|developer|private\s+dns|refresh\s+rate|usb\s+debug)\b""")
+                .containsMatchIn(cleaned)
+        ) {
+            return null
+        }
+        val target = when {
+            cleaned.contains("bluetooth") -> "bluetooth"
+            cleaned.contains("wifi") || cleaned.contains("wi-fi") -> "wifi"
+            cleaned.contains("display") -> "display"
+            cleaned.contains("extra dim") || cleaned.contains("reduce bright") -> "extra_dim"
+            cleaned.contains("sound") || cleaned.contains("audio") -> "sound"
+            cleaned.contains("battery") -> "battery"
+            cleaned.contains("location") -> "location"
+            cleaned.contains("nfc") -> "nfc"
+            cleaned.contains("accessibility") -> "accessibility"
+            cleaned.contains("storage") -> "storage"
+            cleaned.contains("security") || cleaned.contains("privacy") -> "security"
+            cleaned.contains("app") -> "apps"
+            else -> "general"
+        }
+        return FreakyCommand(FreakyCommandType.OPEN_SETTINGS, target = target)
+    }
+
+    private fun detectTimer(cleaned: String): FreakyCommand? {
+        if (!cleaned.contains("timer") && !cleaned.contains("countdown")) return null
+
+        val match = Regex("""(\d+)\s*(hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\b""")
+            .find(cleaned) ?: return null
+        val amount = match.groupValues[1].toIntOrNull() ?: return null
+        if (amount <= 0) return null
+
+        val unit = match.groupValues[2]
+        val seconds = when {
+            unit.startsWith("h") -> amount * 3600
+            unit.startsWith("m") -> amount * 60
+            else -> amount
+        }
+        return FreakyCommand(
+            type = FreakyCommandType.SET_TIMER,
+            durationSeconds = seconds,
+            message = "Freaky Timer"
+        )
+    }
+
+    private fun detectAlarm(cleaned: String): FreakyCommand? {
+        if (!cleaned.contains("alarm") && !cleaned.contains("wake me")) return null
+
+        val match = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""").find(cleaned) ?: return null
+        val rawHour = match.groupValues[1].toIntOrNull() ?: return null
+        val minute = match.groupValues[2].toIntOrNull() ?: 0
+        val meridiem = match.groupValues[3]
+
+        if (minute !in 0..59) return null
+        val hour24 = when {
+            meridiem == "pm" && rawHour in 1..11 -> rawHour + 12
+            meridiem == "am" && rawHour == 12 -> 0
+            meridiem.isBlank() && rawHour in 0..23 -> rawHour
+            meridiem.isNotBlank() && rawHour in 1..12 -> rawHour
+            else -> return null
+        }
+
+        return FreakyCommand(
+            type = FreakyCommandType.SET_ALARM,
+            hour = hour24,
+            minute = minute,
+            message = "Freaky Alarm"
+        )
+    }
+
+    private fun detectCall(cleaned: String): FreakyCommand? {
+        val numberMatch = Regex("""^(?:call|dial|ring)\s+([+\d][\d\s-]{2,})$""").find(cleaned)
+        if (numberMatch != null) {
+            val digits = numberMatch.groupValues[1].replace(Regex("""[\s-]"""), "")
+            if (digits.length >= 3) {
+                return FreakyCommand(type = FreakyCommandType.CALL, phoneNumber = digits)
+            }
+        }
+        val nameMatch = Regex("""^(?:call|dial)\s+([a-z][a-z\s]{1,30})$""").find(cleaned) ?: return null
+        val contact = nameMatch.groupValues[1].trim()
+        if (contact in setOf("me", "it", "this", "that", "back")) return null
+        return FreakyCommand(type = FreakyCommandType.CALL, contactQuery = contact)
+    }
+
+    private fun detectSms(cleaned: String): FreakyCommand? {
+        val match = Regex("""^(?:send\s+)?(?:sms|text|message)\s+(?:to\s+)?([+\d][\d\s-]{2,})(?:\s+(?:saying|that|:)?\s*(.+))?$""")
+            .find(cleaned) ?: return null
+        val digits = match.groupValues[1].replace(Regex("""[\s-]"""), "")
+        if (digits.length < 3) return null
+        val body = match.groupValues[2].trim()
+        return FreakyCommand(type = FreakyCommandType.SMS, phoneNumber = digits, message = body)
+    }
+
+    private fun detectSettingsSearch(cleaned: String): FreakyCommand? {
+        if (!cleaned.contains("setting")) return null
+        val inSettings = Regex(
+            """^(?:search(?:\s+for)?|find|look\s+(?:up|for))\s+(.+?)\s+(?:in|inside|on)\s+settings?$"""
+        ).find(cleaned)
+        if (inSettings != null) {
+            val query = inSettings.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return FreakyCommand(
+                    type = FreakyCommandType.UI_TASK,
+                    appName = "settings",
+                    message = "Open Android Settings, tap 'Search settings', type '$query', and open or report the matching result."
+                )
+            }
+        }
+        val openAndSearch = Regex(
+            """^(?:open|go\s+to)\s+settings?\s+(?:and\s+)?(?:search(?:\s+for)?|find)\s+(.+)$"""
+        ).find(cleaned)
+        if (openAndSearch != null) {
+            val query = openAndSearch.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return FreakyCommand(
+                    type = FreakyCommandType.UI_TASK,
+                    appName = "settings",
+                    message = "Open Android Settings, tap 'Search settings', type '$query', and open or report the matching result."
+                )
+            }
+        }
+        return null
+    }
+
+    private fun detectYouTubeSearch(cleaned: String): FreakyCommand? {
+        if (!cleaned.contains("youtube")) return null
+        if (cleaned.contains("website") || Regex("""\bin\s+(brave|chrome|firefox|opera|edge|browser)\b""").containsMatchIn(cleaned)) {
+            return null
+        }
+
+        val inYoutube = Regex("""^(?:open|play|search(?:\s+for)?|find|watch)\s+(.+?)\s+(?:in|on)\s+youtube$""")
+            .find(cleaned)
+        if (inYoutube != null) {
+            val query = inYoutube.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return FreakyCommand(FreakyCommandType.YOUTUBE_SEARCH, message = query)
+            }
+        }
+
+        val openAndSearch = Regex("""^(?:open|launch)\s+youtube\s+(?:and\s+)?(?:search(?:\s+for)?|play|find)\s+(.+)$""")
+            .find(cleaned)
+        if (openAndSearch != null) {
+            val query = openAndSearch.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return FreakyCommand(FreakyCommandType.YOUTUBE_SEARCH, message = query)
+            }
+        }
+        return null
+    }
+
+    private fun detectQrScanner(cleaned: String): FreakyCommand? {
+        if (Regex("""\b(qr\s*scanner|qr\s*code|scan\s*code|scan\s*qr|barcode\s*scanner|scanner)\b""")
+                .containsMatchIn(cleaned)
+        ) {
+            return FreakyCommand(FreakyCommandType.QR_SCANNER)
+        }
+        return null
+    }
+
+    private fun detectWifiInfo(cleaned: String): FreakyCommand? {
+        if (Regex("""\b(which|what)\s+wi-?fi\b|\bconnected\s+wi-?fi\b|\bwi-?fi\s+name\b|\bwi-?fi\s+is\s+connect""")
+                .containsMatchIn(cleaned)
+        ) {
+            return FreakyCommand(FreakyCommandType.WIFI_INFO)
+        }
+        return null
+    }
+
+    private fun detectNotificationCommands(cleaned: String): FreakyCommand? {
+        val replyMatch = Regex(
+            """^(?:reply|respond)\s+(?:to\s+)?(?:the\s+)?(?:(?:last|latest|recent)\s+)?(?:message\s+(?:from|on)\s+|on\s+)?([a-z0-9._\s]{1,30}?)\s+(?:saying|with|that|:)\s*(.+)$"""
+        ).find(cleaned)
+        if (replyMatch != null) {
+            val target = replyMatch.groupValues[1].trim()
+            val body = replyMatch.groupValues[2].trim()
+            if (body.isNotBlank()) {
+                return FreakyCommand(
+                    type = FreakyCommandType.REPLY_NOTIFICATION,
+                    target = target,
+                    message = body
+                )
+            }
+        }
+        val bareReply = Regex("""^(?:reply|respond)\s+(?:saying|with|that|:)\s*(.+)$""").find(cleaned)
+        if (bareReply != null) {
+            val body = bareReply.groupValues[1].trim()
+            if (body.isNotBlank()) {
+                return FreakyCommand(
+                    type = FreakyCommandType.REPLY_NOTIFICATION,
+                    target = "",
+                    message = body
+                )
+            }
+        }
+        val readMatch = Regex(
+            """^(?:read|check|show|any|what(?:'s| are))\s+(?:(?:my|all|the)\s+)?(?:(?:unread|new|recent|latest)\s+)?(?:([a-z0-9]+)\s+)?(?:messages?|notifications?)(?:\s+(?:from|on|in)\s+([a-z0-9\s]{1,25}))?$"""
+        ).find(cleaned)
+        if (readMatch != null) {
+            val rawPreFilter = readMatch.groupValues[1].trim()
+            val preFilter = if (rawPreFilter in setOf("my", "all", "the", "unread", "new", "recent", "latest")) "" else rawPreFilter
+            val filter = readMatch.groupValues[2].trim().ifBlank { preFilter }
+            return FreakyCommand(
+                type = FreakyCommandType.READ_NOTIFICATIONS,
+                target = filter
+            )
+        }
+        return null
+    }
+
+    private fun detectWakeWordCommands(cleaned: String): FreakyCommand? {
+        if (Regex("""^(?:wake\s+up|are\s+you\s+awake)$""").containsMatchIn(cleaned)) {
+            return FreakyCommand(
+                type = FreakyCommandType.CHAT,
+                reply = "I'm awake and ready. What can I help you with?"
+            )
+        }
+        if (Regex("""\b(?:wake\s*word|hey\s+freaky\s+listener|hotword|always\s+listen(?:ing)?)\b""")
+                .containsMatchIn(cleaned)
+        ) {
+            return when {
+                offPattern.containsMatchIn(cleaned) ->
+                    FreakyCommand(FreakyCommandType.WAKE_WORD, enabled = false)
+                onPattern.containsMatchIn(cleaned) ->
+                    FreakyCommand(FreakyCommandType.WAKE_WORD, enabled = true)
+                else -> null
+            }
+        }
+        return null
+    }
+
+    private fun detectMediaCount(cleaned: String): FreakyCommand? {
+        if (Regex("""\bhow\s+many\s+(?:images|photos|pictures|pics)\b""").containsMatchIn(cleaned)) {
+            return FreakyCommand(FreakyCommandType.MEDIA_COUNT)
+        }
+        return null
+    }
+
+    private fun detectWebSearch(cleaned: String): FreakyCommand? {
+        val searchMatch = Regex("""^(?:google|search\s+google\s+for|search\s+(?:the\s+)?web\s+for|search\s+for)\s+(.+)$""")
+            .find(cleaned)
+        if (searchMatch != null) {
+            val q = searchMatch.groupValues[1].trim()
+            if (q.isNotBlank()) {
+                return FreakyCommand(type = FreakyCommandType.WEB_SEARCH, target = q)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Captures workflow lessons the user teaches Freaky, e.g.:
+     * "in playstore, the search will open when you click search twice"
+     * "remember how to search in play store: tap search twice"
+     */
+    private fun detectLearnedProcedure(cleaned: String): FreakyCommand? {
+        val explicit = Regex(
+            """^(?:remember\s+how\s+to|learn(?:\s+that)?|teach(?:\s+you)?|next\s+time(?:\s+you)?)\s+(.+)$"""
+        ).find(cleaned)
+        if (explicit != null) {
+            val rest = explicit.groupValues[1].trim().trimStart(':', ',', ' ')
+            if (rest.length in 6..240) {
+                val topic = inferProcedureTopic(rest)
+                return FreakyCommand(
+                    type = FreakyCommandType.LEARN_PROCEDURE,
+                    target = topic,
+                    message = rest
+                )
+            }
+        }
+
+        val hasTeachingCue = Regex(
+            """\b(?:will\s+open\s+when\s+(?:you|u)|when\s+(?:you|u)\s+(?:click|tap|press)|you\s+have\s+to\s+(?:click|tap|press)|click\s+.+\s+twice|tap\s+.+\s+twice)\b"""
+        ).containsMatchIn(cleaned)
+        if (hasTeachingCue && cleaned.length <= 260) {
+            val topic = inferProcedureTopic(cleaned)
+            return FreakyCommand(
+                type = FreakyCommandType.LEARN_PROCEDURE,
+                target = topic,
+                message = cleaned
+            )
+        }
+        return null
+    }
+
+    private fun inferProcedureTopic(text: String): String {
+        val inMatch = Regex("""\b(?:in|on|for)\s+([a-z0-9][a-z0-9\s]{1,22}?)(?:,|:|\bto\b|\bthe\b|\byou\b|\bwhen\b|\bwill\b|$)""")
+            .find(text)
+        val candidate = inMatch?.groupValues?.get(1)?.trim().orEmpty()
+        return if (candidate.isNotBlank() && candidate !in setOf("the", "future", "mind")) {
+            candidate
+        } else {
+            "app workflow"
+        }
+    }
+
+    /** "my name is robinson", "change my name to Shravan", "remember that my office wifi is Heylooow", "i live in coimbatore" */
+    private fun detectMemorySave(cleaned: String): FreakyCommand? {
+        Regex("""^(?:please\s+)?(?:change|update|set)\s+my\s+([a-z][a-z\s]{1,28}?)\s+(?:to|as|is)\s+(.+)$""")
+            .find(cleaned)?.let {
+                return memorySave(it.groupValues[1], it.groupValues[2])
+            }
+        Regex("""^(?:you\s+can\s+)?call\s+me\s+([a-z][a-z\s]{1,28})$""")
+            .find(cleaned)?.let {
+                return memorySave("name", it.groupValues[1])
+            }
+        Regex("""^(?:please\s+)?remember\s+(?:that\s+)?my\s+([a-z][a-z\s]{1,28}?)\s+(?:is|are)\s+(.+)$""")
+            .find(cleaned)?.let {
+                return memorySave(it.groupValues[1], it.groupValues[2])
+            }
+        Regex("""^my\s+([a-z][a-z\s]{1,28}?)\s+(?:is|are)\s+(.+)$""")
+            .find(cleaned)?.let {
+                return memorySave(it.groupValues[1], it.groupValues[2])
+            }
+        Regex("""^i\s+(?:am|m)\s+(?:called\s+)?([a-z][a-z\s]{1,28})$""")
+            .find(cleaned)?.let {
+                return memorySave("name", it.groupValues[1])
+            }
+        Regex("""^i\s+live\s+in\s+(.+)$""")
+            .find(cleaned)?.let {
+                return memorySave("city", it.groupValues[1])
+            }
+        Regex("""^(?:please\s+)?remember\s+(?:that\s+)?(.+?)\s+(?:is|are)\s+(.+)$""")
+            .find(cleaned)?.let {
+                return memorySave(it.groupValues[1], it.groupValues[2])
+            }
+        return null
+    }
+
+    /** "what is my name", "who am i", "do you remember my name" */
+    private fun detectMemoryRecall(cleaned: String): FreakyCommand? {
+        if (Regex("""^who\s+am\s+i$""").containsMatchIn(cleaned)) {
+            return FreakyCommand(FreakyCommandType.MEMORY_RECALL, target = "name")
+        }
+        Regex("""^(?:what(?:'?s| is|s)|tell me)\s+(?:do you remember about\s+)?my\s+([a-z][a-z\s]{1,28}?)\??$""")
+            .find(cleaned)?.let {
+                return FreakyCommand(FreakyCommandType.MEMORY_RECALL, target = it.groupValues[1].trim())
+            }
+        Regex("""^do\s+you\s+(?:remember|know)\s+my\s+([a-z][a-z\s]{1,28}?)\??$""")
+            .find(cleaned)?.let {
+                return FreakyCommand(FreakyCommandType.MEMORY_RECALL, target = it.groupValues[1].trim())
+            }
+        if (Regex("""^what\s+(?:do\s+you\s+)?(?:remember|know)\s+about\s+me$""").containsMatchIn(cleaned)) {
+            return FreakyCommand(FreakyCommandType.MEMORY_RECALL, target = "")
+        }
+        return null
+    }
+
+    private fun memorySave(rawKey: String, rawValue: String): FreakyCommand? {
+        val key = rawKey.trim().trim('?', '.', ',')
+        val value = rawValue.trim().trim('?', '.', ',')
+        if (key.isBlank() || value.isBlank() || value.length > 160) return null
+        return FreakyCommand(FreakyCommandType.MEMORY_SAVE, target = key, message = value)
+    }
+
+    /**
+     * A bare factual question ("who is cm of tamilnadu"). Routed to grounded search
+     * rather than the model's own memory, which is always some months stale.
+     */
+    private fun detectFactLookup(cleaned: String): FreakyCommand? {
+        // Questions about Freaky itself, or about the user, are not web lookups.
+        if (Regex("""\b(your|yours|ur|you|yourself|freaky|my|me|i)\b""").containsMatchIn(cleaned)) {
+            return null
+        }
+        if (Regex("""^(?:current|latest|today'?s)\s+(?:news|score|scores|weather|price|rate|president|prime minister|chief minister|cm|pm|ceo)\b""")
+                .containsMatchIn(cleaned)
+        ) {
+            return FreakyCommand(FreakyCommandType.WEB_ANSWER, target = cleaned)
+        }
+        if (!Regex("""^(?:who|what|whats|what's|when|where|which)\b""").containsMatchIn(cleaned)) {
+            return null
+        }
+        if (!Regex("""^(?:who|what|whats|what's|when|where|which)\s+(?:is|are|was|were|has|does|did)\b|^what'?s\b""")
+                .containsMatchIn(cleaned)
+        ) {
+            return null
+        }
+        val words = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size < 3) return null
+        return FreakyCommand(FreakyCommandType.WEB_ANSWER, target = cleaned)
+    }
+
+    private fun unknown(): FreakyCommand = FreakyCommand(type = FreakyCommandType.UNKNOWN)
+}

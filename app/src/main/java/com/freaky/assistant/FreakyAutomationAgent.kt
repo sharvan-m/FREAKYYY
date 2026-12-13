@@ -1,0 +1,415 @@
+package com.freaky.assistant
+
+import android.content.Context
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+/**
+ * Multi-step Accessibility-driven UI automation agent powered by Gemini.
+ * Displays a live floating overlay while navigating other apps and supports instant cancellation.
+ */
+object FreakyAutomationAgent {
+
+    private const val MAX_STEPS = 35
+
+    suspend fun runTask(
+        context: Context,
+        goal: String,
+        apiKey: String,
+        backupApiKey: String = "",
+        initialAppHint: String = "",
+        appManager: FreakyAppManager = FreakyAppManager(context),
+        appMatcher: FreakyAppMatcher = FreakyAppMatcher(appManager, FreakyPreferenceManager(context)),
+        onProgress: (String) -> Unit = {}
+    ): SystemActionOutcome {
+        val service = FreakyAccessibilityService.instance
+        if (service == null) {
+            FreakySystemActions.openAccessibilitySettings(context)
+            return SystemActionOutcome(
+                false,
+                "Enable Freaky Device Control in Accessibility Settings so I can automate tasks across apps."
+            )
+        }
+        if (apiKey.isBlank() && backupApiKey.isBlank()) {
+            return SystemActionOutcome(
+                false,
+                "Add a Gemini API key in Settings so Freaky can plan UI automation steps."
+            )
+        }
+
+        val currentJob = currentCoroutineContext()[Job]
+        val stopCallback: () -> Unit = { currentJob?.cancel() }
+        val stepHistory = mutableListOf<String>()
+        val learnedProcedures = FreakyMemoryStore(context).asProcedurePromptBlock()
+        val sentTexts = mutableSetOf<String>()
+        var pendingTypedText: String? = null
+        var lastActionSignature = ""
+        var repeatedActionCount = 0
+
+        fun publishProgress(stepTag: String, detail: String) {
+            onProgress("$stepTag: $detail")
+            service.showStatusOverlay(stepTag, detail, stopCallback)
+        }
+
+        try {
+            if (initialAppHint.isNotBlank()) {
+                val match = appMatcher.match(initialAppHint)
+                val app = match.apps.firstOrNull()
+                if (app != null && appManager.launchApp(app)) {
+                    publishProgress("Step 1", "Opening ${app.name}...")
+                    stepHistory.add("Launched ${app.name}")
+                    delay(550L)
+                }
+            }
+
+            for (stepIndex in 1..MAX_STEPS) {
+                if (!currentCoroutineContext().isActive) {
+                    return SystemActionOutcome(false, "Automation stopped.")
+                }
+
+                val stepTag = "Step $stepIndex"
+                val snapshot = service.captureScreenState()
+                val screenshot = service.captureScreenshotBase64()
+                val screenLabel = snapshot.packageName.substringAfterLast('.').ifBlank { "screen" }
+                publishProgress(
+                    stepTag,
+                    if (screenshot != null) "Seeing $screenLabel..." else "Analyzing $screenLabel..."
+                )
+
+                val plan = FreakyGeminiClient.planUiStep(
+                    goal = goal,
+                    screenSummary = snapshot.summary,
+                    stepIndex = stepIndex,
+                    stepHistory = stepHistory,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey,
+                    screenshotBase64 = screenshot?.base64Jpeg,
+                    learnedProcedures = learnedProcedures
+                )
+
+                val decision = when (plan) {
+                    is GeminiUiPlanResult.Success -> plan.step
+                    is GeminiUiPlanResult.Error -> {
+                        return SystemActionOutcome(false, plan.message)
+                    }
+                }
+
+                if (decision.reason.isNotBlank()) {
+                    publishProgress(stepTag, decision.reason)
+                }
+
+                val actionSig = "${decision.action}|${decision.nodeIndex}|${decision.x}|${decision.y}|${decision.text}|${decision.appName}|${decision.direction}"
+                val repeatLimit = if (decision.action == "scroll") 6 else 2
+                if (actionSig == lastActionSignature && decision.action != "wait") {
+                    repeatedActionCount++
+                    if (repeatedActionCount >= repeatLimit) {
+                        val doneMsg = if (sentTexts.isNotEmpty()) {
+                            "Completed and prevented duplicate action."
+                        } else {
+                            "Stopped repeating the same action."
+                        }
+                        return SystemActionOutcome(sentTexts.isNotEmpty(), doneMsg)
+                    }
+                } else {
+                    lastActionSignature = actionSig
+                    repeatedActionCount = 0
+                }
+
+                when (decision.action) {
+                    "done" -> {
+                        return SystemActionOutcome(
+                            true,
+                            decision.reason.ifBlank { "Task completed." }
+                        )
+                    }
+                    "fail" -> {
+                        return SystemActionOutcome(
+                            false,
+                            decision.reason.ifBlank { "I couldn't complete that task on the current screen." }
+                        )
+                    }
+                    "launch_app" -> {
+                        val match = appMatcher.match(decision.appName)
+                        val app = match.apps.firstOrNull()
+                        if (app != null && appManager.launchApp(app)) {
+                            stepHistory.add("Launched ${app.name}")
+                            delay(550L)
+                        } else {
+                            stepHistory.add("Failed to find app ${decision.appName}")
+                            delay(200L)
+                        }
+                    }
+                    "open_settings" -> {
+                        FreakySystemActions.openSettingsPage(context, decision.appName.ifBlank { "general" })
+                        stepHistory.add("Opened ${decision.appName.ifBlank { "general" }} settings")
+                        delay(550L)
+                    }
+                    "click" -> {
+                        val element = snapshot.elements.firstOrNull { it.index == decision.nodeIndex }
+                        val label = element?.label.orEmpty()
+                        val looksLikeSend = label.contains("send", ignoreCase = true) ||
+                            decision.reason.contains("send", ignoreCase = true)
+                        if (looksLikeSend && pendingTypedText == null && sentTexts.isNotEmpty()) {
+                            return SystemActionOutcome(true, "Message already sent.")
+                        }
+                        val ok = when {
+                            element != null -> service.clickNode(element)
+                            decision.x in 0..1000 && decision.y in 0..1000 ->
+                                service.dispatchTapNormalized(decision.x, decision.y)
+                            else -> false
+                        }
+                        if (ok && looksLikeSend && pendingTypedText != null) {
+                            sentTexts.add(pendingTypedText!!.lowercase())
+                            stepHistory.add("CONFIRMED_SENT: '$pendingTypedText' (DO NOT send again)")
+                            pendingTypedText = null
+                        } else {
+                            stepHistory.add(
+                                if (ok) "Clicked [${decision.nodeIndex}] $label"
+                                else "Failed click on [${decision.nodeIndex}]"
+                            )
+                        }
+                        delay(420L)
+                    }
+                    "tap_xy" -> {
+                        val looksLikeSend = decision.reason.contains("send", ignoreCase = true) ||
+                            (pendingTypedText != null && decision.x >= 800)
+                        if (looksLikeSend && pendingTypedText == null && sentTexts.isNotEmpty()) {
+                            return SystemActionOutcome(true, "Message already sent.")
+                        }
+                        val ok = if (decision.x in 0..1000 && decision.y in 0..1000) {
+                            service.dispatchTapNormalized(decision.x, decision.y)
+                        } else {
+                            false
+                        }
+                        if (ok && looksLikeSend && pendingTypedText != null) {
+                            sentTexts.add(pendingTypedText!!.lowercase())
+                            stepHistory.add("CONFIRMED_SENT: '$pendingTypedText' (DO NOT send again)")
+                            pendingTypedText = null
+                        } else {
+                            stepHistory.add(
+                                if (ok) "Tapped visual (${decision.x}, ${decision.y})"
+                                else "Failed visual tap (${decision.x}, ${decision.y})"
+                            )
+                        }
+                        delay(420L)
+                    }
+                    "type" -> {
+                        val typedNormalized = decision.text.trim().lowercase()
+                        if (typedNormalized.isNotBlank() && typedNormalized in sentTexts &&
+                            goal.contains("send", ignoreCase = true)
+                        ) {
+                            return SystemActionOutcome(true, "Message already sent.")
+                        }
+                        val element = snapshot.elements.firstOrNull { it.index == decision.nodeIndex }
+                        if (element == null && decision.x in 0..1000 && decision.y in 0..1000) {
+                            service.dispatchTapNormalized(decision.x, decision.y)
+                            delay(240L)
+                        }
+                        val ok = service.setText(element, decision.text)
+                        if (ok && typedNormalized.isNotBlank()) {
+                            pendingTypedText = decision.text.trim()
+                        }
+                        stepHistory.add(
+                            if (ok) "Typed '${decision.text}' into [${decision.nodeIndex}]"
+                            else "Failed typing into [${decision.nodeIndex}]"
+                        )
+                        delay(400L)
+                    }
+                    "scroll" -> {
+                        val ok = service.scroll(decision.direction)
+                        stepHistory.add(
+                            if (ok) "Scrolled ${decision.direction}" else "Scroll ${decision.direction} failed"
+                        )
+                        delay(400L)
+                    }
+                    "back" -> {
+                        service.performGlobal("back")
+                        stepHistory.add("Pressed Back")
+                        delay(380L)
+                    }
+                    "home" -> {
+                        service.performGlobal("home")
+                        stepHistory.add("Pressed Home")
+                        delay(420L)
+                    }
+                    "wait" -> {
+                        stepHistory.add("Waited for screen update")
+                        delay(800L)
+                    }
+                    else -> {
+                        return SystemActionOutcome(false, "Unknown UI action: ${decision.action}")
+                    }
+                }
+            }
+
+            return SystemActionOutcome(
+                false,
+                "Reached maximum automation steps ($MAX_STEPS) before confirming completion."
+            )
+        } finally {
+            service.hideStatusOverlay()
+        }
+    }
+
+    /**
+     * Tier 3 Off-Screen Automation: drives target apps inside an off-screen VirtualDisplay
+     * using Shizuku shell input + ImageReader frame capture + Gemini Vision.
+     */
+    suspend fun runOffscreenTask(
+        context: Context,
+        goal: String,
+        apiKey: String,
+        backupApiKey: String = "",
+        initialAppHint: String = "",
+        appManager: FreakyAppManager = FreakyAppManager(context),
+        appMatcher: FreakyAppMatcher = FreakyAppMatcher(appManager, FreakyPreferenceManager(context)),
+        onProgress: (String) -> Unit = {}
+    ): SystemActionOutcome {
+        if (!FreakyShizukuOffscreen.isShizukuRunning()) {
+            val installed = FreakyShizukuOffscreen.isShizukuInstalled(context)
+            if (installed) FreakyShizukuOffscreen.openShizukuApp(context)
+            return SystemActionOutcome(
+                false,
+                if (installed) {
+                    "Shizuku-Next isn't running yet. Start Shizuku-Next in the app that opened, then grant Freaky permission in Settings."
+                } else {
+                    "Shizuku-Next is required for Tier 3 off-screen VirtualDisplay automation. Install and start Shizuku-Next, then enable it in Settings."
+                }
+            )
+        }
+        if (!FreakyShizukuOffscreen.hasPermission()) {
+            FreakyShizukuOffscreen.requestPermission()
+            return SystemActionOutcome(
+                false,
+                "Please allow Shizuku-Next permission for Freaky, then repeat your off-screen task."
+            )
+        }
+        if (apiKey.isBlank() && backupApiKey.isBlank()) {
+            return SystemActionOutcome(
+                false,
+                "Add a Gemini API key in Settings so Freaky can plan off-screen UI steps."
+            )
+        }
+
+        val session = FreakyShizukuOffscreen.openSession(context)
+            ?: return SystemActionOutcome(
+                false,
+                "Failed to initialize the off-screen VirtualDisplay or Shizuku shell service."
+            )
+
+        val stepHistory = mutableListOf<String>()
+        val learnedProcedures = FreakyMemoryStore(context).asProcedurePromptBlock()
+        try {
+            if (initialAppHint.isNotBlank()) {
+                val app = appMatcher.match(initialAppHint).apps.firstOrNull()
+                if (app != null && session.launchPackage(app.packageName)) {
+                    onProgress("Off-screen Step 1: Launching ${app.name}...")
+                    stepHistory.add("Launched ${app.name} on VirtualDisplay #${session.displayId}")
+                    delay(850L)
+                }
+            }
+
+            for (stepIndex in 1..MAX_STEPS) {
+                if (!currentCoroutineContext().isActive) {
+                    return SystemActionOutcome(false, "Off-screen automation stopped.")
+                }
+
+                val stepTag = "Step $stepIndex (Off-screen)"
+                val frameB64 = session.captureBase64Jpeg()
+                onProgress("$stepTag: Inspecting VirtualDisplay...")
+
+                val summary = "Off-screen VirtualDisplay #${session.displayId} (${session.widthPx}x${session.heightPx}). " +
+                    "Accessibility tree is not attached; inspect the screenshot and use tap_xy (0..1000)."
+                val plan = FreakyGeminiClient.planUiStep(
+                    goal = goal,
+                    screenSummary = summary,
+                    stepIndex = stepIndex,
+                    stepHistory = stepHistory,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey,
+                    screenshotBase64 = frameB64,
+                    learnedProcedures = learnedProcedures
+                )
+                val decision = when (plan) {
+                    is GeminiUiPlanResult.Success -> plan.step
+                    is GeminiUiPlanResult.Error -> return SystemActionOutcome(false, plan.message)
+                }
+
+                if (decision.reason.isNotBlank()) {
+                    onProgress("$stepTag: ${decision.reason}")
+                }
+
+                when (decision.action) {
+                    "done" -> return SystemActionOutcome(
+                        true,
+                        decision.reason.ifBlank { "Off-screen task completed." }
+                    )
+                    "fail" -> return SystemActionOutcome(
+                        false,
+                        decision.reason.ifBlank { "I couldn't complete that off-screen task." }
+                    )
+                    "launch_app" -> {
+                        val app = appMatcher.match(decision.appName).apps.firstOrNull()
+                        if (app != null && session.launchPackage(app.packageName)) {
+                            stepHistory.add("Launched ${app.name} off-screen")
+                            delay(850L)
+                        } else {
+                            stepHistory.add("Failed off-screen launch for ${decision.appName}")
+                            delay(300L)
+                        }
+                    }
+                    "click", "tap_xy" -> {
+                        val ok = if (decision.x in 0..1000 && decision.y in 0..1000) {
+                            session.tapNormalized(decision.x, decision.y)
+                        } else {
+                            false
+                        }
+                        stepHistory.add(
+                            if (ok) "Tapped off-screen (${decision.x}, ${decision.y})"
+                            else "Failed off-screen tap (missing coordinates)"
+                        )
+                        delay(500L)
+                    }
+                    "type" -> {
+                        if (decision.x in 0..1000 && decision.y in 0..1000) {
+                            session.tapNormalized(decision.x, decision.y)
+                            delay(250L)
+                        }
+                        session.typeText(decision.text)
+                        stepHistory.add("Typed '${decision.text}' off-screen")
+                        delay(450L)
+                    }
+                    "scroll" -> {
+                        session.swipeDirection(decision.direction)
+                        stepHistory.add("Scrolled ${decision.direction} off-screen")
+                        delay(450L)
+                    }
+                    "back" -> {
+                        session.keyEvent(4)
+                        stepHistory.add("Pressed Back off-screen")
+                        delay(420L)
+                    }
+                    "home" -> {
+                        session.keyEvent(3)
+                        stepHistory.add("Pressed Home off-screen")
+                        delay(450L)
+                    }
+                    "wait" -> {
+                        stepHistory.add("Waited off-screen")
+                        delay(850L)
+                    }
+                    else -> return SystemActionOutcome(false, "Unknown off-screen action: ${decision.action}")
+                }
+            }
+
+            return SystemActionOutcome(
+                false,
+                "Reached maximum off-screen automation steps ($MAX_STEPS) before confirming completion."
+            )
+        } finally {
+            session.close()
+        }
+    }
+}

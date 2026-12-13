@@ -1,4 +1,4 @@
-TROIT
+FREAKY
 
 
 
@@ -6,7 +6,7 @@ An AI-powered Android voice assistant designed to automate everyday smartphone t
 
 
 
-Just say \*\*"Hey Troit"\*\* and interact with your phone using natural voice commands.
+Just say \*\*"Hey Freaky"\*\* and interact with your phone using natural voice commands.
 
 
 

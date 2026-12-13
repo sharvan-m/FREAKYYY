@@ -1,30 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
+
+    <!-- Subtle inner glass core -->
+    <path android:pathData="M54,54m-28,0a28,28 0,1 1,56 0a28,28 0,1 1,-56 0">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
-                android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
+                android:centerX="54"
+                android:centerY="48"
+                android:gradientRadius="28"
+                android:type="radial">
+                <item android:color="#FF124182" android:offset="0.0" />
+                <item android:color="#EE071B3C" android:offset="0.72" />
+                <item android:color="#00030B1B" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+
+    <!-- Rotated liquid-glass diamond/squircle ring -->
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:fillColor="#1A6DD9FF"
+        android:pathData="M54,28.5 C57.5,28.5 79.5,50.5 79.5,54 C79.5,57.5 57.5,79.5 54,79.5 C50.5,79.5 28.5,57.5 28.5,54 C28.5,50.5 50.5,28.5 54,28.5 Z"
+        android:strokeWidth="1.4"
+        android:strokeColor="#66BDEBFF" />
+
+    <!-- Primary orbital energy arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,43 A27.5,27.5 0 1,1 43,79.2"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="26"
+                android:startY="30"
+                android:endX="78"
+                android:endY="78"
+                android:type="linear">
+                <item android:color="#FFC5F4FF" android:offset="0.0" />
+                <item android:color="#FF238CFF" android:offset="0.55" />
+                <item android:color="#FF70D9FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Secondary counter arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.5,73.5 A27.5,27.5 0 0,1 26.5,54"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2"
+        android:strokeColor="#CC70D9FF" />
+
+    <!-- Soft drop glow under T -->
+    <path
+        android:fillColor="#28000000"
+        android:pathData="M41.5,41 L68.5,41 L68.5,46.5 L57.7,46.5 L57.7,71 L52.3,71 L52.3,46.5 L41.5,46.5 Z" />
+
+    <!-- Geometric Freaky 'T' top crossbar with luminous ice-blue gradient -->
+    <path
+        android:pathData="M40,40 C40,38.9 40.9,38 42,38 L66,38 C67.1,38 68,38.9 68,40 L68,42.5 C68,43.6 67.1,44.5 66,44.5 L42,44.5 C40.9,44.5 40,43.6 40,42.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="40"
+                android:startY="38"
+                android:endX="68"
+                android:endY="44"
+                android:type="linear">
+                <item android:color="#FFF8FAFF" android:offset="0.0" />
+                <item android:color="#FFBDEBFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Geometric Freaky 'T' stem -->
+    <path
+        android:pathData="M51,44.5 L57,44.5 L57,68 C57,69.1 56.1,70 55,70 L53,70 C51.9,70 51,69.1 51,68 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="44"
+                android:endX="54"
+                android:endY="70"
+                android:type="linear">
+                <item android:color="#FFF8FAFF" android:offset="0.0" />
+                <item android:color="#FF70D9FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Spark node accent -->
+    <path
+        android:fillColor="#FFC5F4FF"
+        android:pathData="M69.5,35.5m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
 </vector>

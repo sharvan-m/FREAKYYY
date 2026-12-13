@@ -1,0 +1,320 @@
+package com.freaky.assistant
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+
+sealed class FreakyExecutionOutcome {
+    data class Completed(val message: String) : FreakyExecutionOutcome()
+    data class NeedsConfirmation(val app: FreakyApp, val message: String) : FreakyExecutionOutcome()
+    data class NeedsSelection(val apps: List<FreakyApp>, val message: String) : FreakyExecutionOutcome()
+}
+
+object FreakyActionExecutor {
+
+    suspend fun execute(
+        context: Context,
+        command: FreakyCommand,
+        appManager: FreakyAppManager = FreakyAppManager(context),
+        appMatcher: FreakyAppMatcher = FreakyAppMatcher(appManager, FreakyPreferenceManager(context)),
+        apiKey: String = "",
+        backupApiKey: String = "",
+        onProgress: (String) -> Unit = {}
+    ): FreakyExecutionOutcome {
+        // Device and OEM APIs throw (SecurityException on a missing permission, vendor
+        // RemoteExceptions); without this the whole app dies mid-conversation.
+        return try {
+            dispatch(context, command, appManager, appMatcher, apiKey, backupApiKey, onProgress)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: SecurityException) {
+            FreakyExecutionOutcome.Completed("Error: Permission required.")
+        } catch (_: Exception) {
+            FreakyExecutionOutcome.Completed("Error: Action failed.")
+        }
+    }
+
+    private suspend fun dispatch(
+        context: Context,
+        command: FreakyCommand,
+        appManager: FreakyAppManager,
+        appMatcher: FreakyAppMatcher,
+        apiKey: String,
+        backupApiKey: String,
+        onProgress: (String) -> Unit
+    ): FreakyExecutionOutcome {
+        return when (command.type) {
+            FreakyCommandType.OPEN_APP -> executeOpenApp(command, appManager, appMatcher)
+            FreakyCommandType.SET_ALARM -> finish(
+                FreakySystemActions.setAlarm(context, command.hour, command.minute, command.message),
+                command.reply
+            )
+            FreakyCommandType.SET_TIMER -> finish(
+                FreakySystemActions.setTimer(context, command.durationSeconds, command.message),
+                command.reply
+            )
+            FreakyCommandType.FLASHLIGHT -> finish(
+                FreakySystemActions.setFlashlight(context, command.enabled),
+                command.reply
+            )
+            FreakyCommandType.DEVICE_TOGGLE -> finish(
+                FreakySystemActions.toggleDeviceSetting(context, command.target, command.enabled),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.VOLUME -> finish(
+                FreakySystemActions.adjustVolume(
+                    context = context,
+                    streamName = command.target,
+                    operation = command.operation,
+                    levelPercent = command.levelPercent
+                ),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.BRIGHTNESS -> finish(
+                FreakySystemActions.setBrightness(
+                    context = context,
+                    operation = command.operation,
+                    levelPercent = command.levelPercent
+                ),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.DND -> finish(
+                FreakySystemActions.setDoNotDisturb(context, command.enabled),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.RINGER_MODE -> finish(
+                FreakySystemActions.setRingerMode(context, command.target),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.MEDIA -> finish(
+                FreakySystemActions.controlMedia(context, command.operation),
+                command.reply
+            )
+            FreakyCommandType.GLOBAL_ACTION -> finish(
+                FreakySystemActions.executeGlobalAction(context, command.target),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.OPEN_SETTINGS -> finish(
+                FreakySystemActions.openSettingsPage(context, command.target),
+                command.reply
+            )
+            FreakyCommandType.YOUTUBE_SEARCH -> finish(
+                FreakySystemActions.searchInYouTubeApp(context, command.message, appManager),
+                command.reply
+            )
+            FreakyCommandType.WEB_ANSWER -> finish(
+                FreakyGeminiClient.searchAndAnswerInBackground(command.target, apiKey, backupApiKey),
+                preferOutcomeMessage = true
+            )
+            FreakyCommandType.MEMORY_SAVE -> {
+                FreakyMemoryStore(context).remember(command.target, command.message)
+                FreakyExecutionOutcome.Completed(
+                    "Got it. I'll remember your ${command.target} is ${command.message}."
+                )
+            }
+            FreakyCommandType.LEARN_PROCEDURE -> {
+                val topic = command.target.ifBlank { "this workflow" }
+                FreakyMemoryStore(context).rememberProcedure(topic, command.message)
+                FreakyExecutionOutcome.Completed(
+                    "Got it. I'll remember that for $topic and use it next time."
+                )
+            }
+            FreakyCommandType.MEMORY_RECALL -> {
+                val store = FreakyMemoryStore(context)
+                if (command.target.isBlank()) {
+                    val facts = store.allFacts()
+                    FreakyExecutionOutcome.Completed(
+                        if (facts.isEmpty()) {
+                            "You haven't told me anything about yourself yet."
+                        } else {
+                            "Here's what I remember: " +
+                                facts.joinToString("; ") { "your ${it.key} is ${it.value}" } + "."
+                        }
+                    )
+                } else {
+                    val value = store.recall(command.target)
+                    FreakyExecutionOutcome.Completed(
+                        if (value.isNullOrBlank()) {
+                            "You haven't told me your ${command.target} yet."
+                        } else {
+                            "Your ${command.target} is $value."
+                        }
+                    )
+                }
+            }
+            FreakyCommandType.WIFI_INFO -> finish(
+                FreakySystemActions.getConnectedWifiInfo(context),
+                preferOutcomeMessage = true
+            )
+            FreakyCommandType.QR_SCANNER -> finish(
+                FreakySystemActions.openQrScanner(context),
+                preferOutcomeMessage = true
+            )
+            FreakyCommandType.WEB_SEARCH -> finish(
+                FreakySystemActions.webSearchOrOpenUrl(
+                    context = context,
+                    queryOrUrl = command.target,
+                    appHint = command.appName,
+                    appMatcher = appMatcher
+                ),
+                command.reply
+            )
+            FreakyCommandType.MEDIA_COUNT -> finish(
+                FreakySystemActions.countDeviceImages(context),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.EMAIL -> finish(
+                FreakySystemActions.composeEmail(
+                    context = context,
+                    recipient = command.target,
+                    subject = command.title,
+                    body = command.message
+                ),
+                command.reply
+            )
+            FreakyCommandType.CALENDAR_EVENT -> finish(
+                FreakySystemActions.createCalendarEvent(
+                    context = context,
+                    title = command.title,
+                    location = command.location,
+                    description = command.message
+                ),
+                command.reply
+            )
+            FreakyCommandType.TAKE_PHOTO -> finish(
+                FreakySystemActions.openCamera(context, videoMode = command.enabled),
+                command.reply
+            )
+            FreakyCommandType.CALL -> finish(
+                FreakySystemActions.dialNumber(
+                    context = context,
+                    phoneNumber = command.phoneNumber,
+                    contactQuery = command.contactQuery
+                ),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.SMS -> finish(
+                FreakySystemActions.composeSms(
+                    context = context,
+                    phoneNumber = command.phoneNumber,
+                    message = command.message,
+                    contactQuery = command.contactQuery
+                ),
+                preferOutcomeMessage = true,
+                plannedReply = command.reply
+            )
+            FreakyCommandType.READ_NOTIFICATIONS -> finish(
+                FreakyNotificationListenerService.readSummarizedMessages(
+                    context = context,
+                    filter = command.target,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey
+                ),
+                preferOutcomeMessage = true
+            )
+            FreakyCommandType.REPLY_NOTIFICATION -> finish(
+                FreakyNotificationListenerService.replyToRecentMessage(
+                    context = context,
+                    targetFilter = command.target,
+                    replyText = command.message
+                ),
+                preferOutcomeMessage = true
+            )
+            FreakyCommandType.WAKE_WORD -> finish(
+                FreakySystemActions.setWakeWordListening(context, command.enabled),
+                preferOutcomeMessage = true
+            )
+            FreakyCommandType.UI_TASK -> {
+                val goal = command.message.ifBlank { command.reply }
+                val outcome = FreakyAutomationAgent.runTask(
+                    context = context,
+                    goal = goal,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey,
+                    initialAppHint = command.appName,
+                    appManager = appManager,
+                    appMatcher = appMatcher,
+                    onProgress = onProgress
+                )
+                FreakyExecutionOutcome.Completed(outcome.message)
+            }
+            FreakyCommandType.OFFSCREEN_TASK -> {
+                val goal = command.message.ifBlank { command.reply }
+                val outcome = FreakyAutomationAgent.runOffscreenTask(
+                    context = context,
+                    goal = goal,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey,
+                    initialAppHint = command.appName,
+                    appManager = appManager,
+                    appMatcher = appMatcher,
+                    onProgress = onProgress
+                )
+                FreakyExecutionOutcome.Completed(outcome.message)
+            }
+            FreakyCommandType.CHAT -> FreakyExecutionOutcome.Completed(
+                command.reply.ifBlank { "I didn't catch a response." }
+            )
+            FreakyCommandType.UNKNOWN -> FreakyExecutionOutcome.Completed(
+                "I didn't understand that command."
+            )
+        }
+    }
+
+    private fun finish(
+        outcome: SystemActionOutcome,
+        plannedReply: String = "",
+        preferOutcomeMessage: Boolean = false
+    ): FreakyExecutionOutcome {
+        val text = if (!outcome.success || preferOutcomeMessage || plannedReply.isBlank()) {
+            outcome.message
+        } else {
+            plannedReply
+        }
+        return FreakyExecutionOutcome.Completed(text)
+    }
+
+    private fun executeOpenApp(
+        command: FreakyCommand,
+        appManager: FreakyAppManager,
+        appMatcher: FreakyAppMatcher
+    ): FreakyExecutionOutcome {
+        val result = appMatcher.match(command.appName)
+        return when (result.type) {
+            AppMatchType.DIRECT -> {
+                val app = result.apps.firstOrNull()
+                    ?: return FreakyExecutionOutcome.Completed("I couldn't identify that app.")
+                if (result.requiresConfirmation) {
+                    FreakyExecutionOutcome.NeedsConfirmation(
+                        app = app,
+                        message = "Do you want me to open ${app.name}?"
+                    )
+                } else if (appManager.launchApp(app)) {
+                    FreakyExecutionOutcome.Completed("Opening ${app.name}")
+                } else {
+                    FreakyExecutionOutcome.Completed("I couldn't open ${app.name}.")
+                }
+            }
+            AppMatchType.SUGGESTION -> {
+                val app = result.apps.firstOrNull()
+                    ?: return FreakyExecutionOutcome.Completed(result.message)
+                FreakyExecutionOutcome.NeedsConfirmation(
+                    app = app,
+                    message = "Do you want me to open ${app.name}?"
+                )
+            }
+            AppMatchType.MULTIPLE -> FreakyExecutionOutcome.NeedsSelection(
+                apps = result.apps,
+                message = result.message
+            )
+            AppMatchType.NOT_FOUND -> FreakyExecutionOutcome.Completed(result.message)
+        }
+    }
+}

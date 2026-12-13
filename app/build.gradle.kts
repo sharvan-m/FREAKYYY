@@ -11,18 +11,18 @@ val localProps = Properties().apply {
         file.inputStream().use { load(it) }
     }
 }
-val geminiApiKey = (localProps.getProperty("TROIT_GEMINI_API_KEY") ?: "")
+val geminiApiKey = (localProps.getProperty("FREAKY_GEMINI_API_KEY") ?: "")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
 android {
-    namespace = "com.troit.assistant"
+    namespace = "com.freaky.assistant"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.troit.assistant"
+        applicationId = "com.freaky.assistant"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
@@ -47,6 +47,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 }
 
@@ -59,6 +60,9 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("com.alphacephei:vosk-android:0.3.75")
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
     androidTestImplementation(platform(libs.androidx.compose.bom))

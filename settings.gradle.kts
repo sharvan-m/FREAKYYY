@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Troit"
+rootProject.name = "Freaky"
 include(":app")
