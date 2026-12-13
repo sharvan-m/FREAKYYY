@@ -72,7 +72,9 @@ class FreakyChoiceTest {
     fun safetyAsksBeforeSensitiveActions() {
         assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.REPLY_NOTIFICATION, target = "Mom", message = "ok")))
         assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "delete the last photo in gallery")))
-        assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "send hi to Ravi on WhatsApp")))
+        // Sending is confirmed at the moment of tapping Send, not before the task starts.
+        assertNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "send hi to Ravi on WhatsApp")))
+        assertNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "open messages and read unread chats")))
         assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.DEVICE_TOGGLE, target = "airplane_mode", enabled = true)))
         // Already approved, or harmless:
         assertNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "send hi", confirmed = true)))
@@ -116,5 +118,25 @@ class FreakyChoiceTest {
         assertEquals("freaky_dev", FreakyAutomationAgent.accountSwitchTarget("open instagram and switch account to @freaky_dev"))
         assertNull(FreakyAutomationAgent.accountSwitchTarget("switch to my other account"))
         assertNull(FreakyAutomationAgent.accountSwitchTarget("open instagram and like the first post"))
+    }
+
+    @Test
+    fun compoundAppRequestGoesToAi() {
+        val cmd = FreakyCommandHandler.detectCommand("open messages app I mean the Google messages and read the unread messages")
+        assertTrue(cmd.type != FreakyCommandType.OPEN_APP)
+    }
+
+    @Test
+    fun detectsScreenRecording() {
+        assertEquals(FreakyCommandType.SCREEN_RECORD, FreakyCommandHandler.detectCommand("start screen recording").type)
+        val stop = FreakyCommandHandler.detectCommand("stop screen recording")
+        assertEquals(FreakyCommandType.SCREEN_RECORD, stop.type)
+        assertTrue(!stop.enabled)
+    }
+
+    @Test
+    fun tamilYesNoAnswers() {
+        assertTrue(FreakyChoiceResolver.resolve("சரி", confirm)?.action is FreakyChoiceAction.Run)
+        assertTrue(FreakyChoiceResolver.resolve("வேண்டாம்", confirm)?.action is FreakyChoiceAction.Cancel)
     }
 }

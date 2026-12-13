@@ -18,6 +18,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -267,6 +268,7 @@ class FreakyWakeWordService : Service() {
                 record.startRecording()
 
                 val pcm = ShortArray(BUFFER_SAMPLES)
+                var pendingMatchCount = 0
                 while (shouldListen.get() && isRunning && !isPausedForActiveMic) {
                     if (isDeviceLocked() || System.currentTimeMillis() < cooldownUntilMs) {
                         Thread.sleep(160L)
@@ -286,8 +288,17 @@ class FreakyWakeWordService : Service() {
                     } catch (_: Exception) {
                         ""
                     }
+                    if (FreakyMicGate.isHeld()) {
+                        // Freaky is already open, listening or talking: never wake on its own voice.
+                        pendingMatchCount = 0
+                        recognizer.reset()
+                        continue
+                    }
                     if (phrase.isNotBlank()) {
-                        val (matched, cmd) = extractWakeCommand(phrase)
+                        val (rawMatched, cmd) = extractWakeCommand(phrase)
+                        // A single partial hit is often noise; require it twice (or a final result).
+                        pendingMatchCount = if (rawMatched) pendingMatchCount + 1 else 0
+                        val matched = rawMatched && (finalized || pendingMatchCount >= 2)
                         if (matched) {
                             cooldownUntilMs = System.currentTimeMillis() + 3500L
                             recognizer.reset()
@@ -331,6 +342,24 @@ class FreakyWakeWordService : Service() {
 
     private fun triggerAssistant(command: String) {
         stopVoskLoop()
+        if (FreakyMicGate.isHeld()) {
+            scheduleRestart()
+            return
+        }
+        // Fast path: when Freaky is the default assistant, open the same session the power
+        // button uses. It appears immediately instead of launching an activity from the background.
+        val session = FreakyVoiceInteractionService.instance
+        if (session != null) {
+            val args = Bundle().apply {
+                if (command.isNotBlank()) putString(MainActivity.EXTRA_WAKE_COMMAND, command)
+            }
+            try {
+                session.showSession(args, 0)
+                scheduleRestart()
+                return
+            } catch (_: Exception) {
+            }
+        }
         val launchIntent = Intent(this, FreakyAssistActivity::class.java).apply {
             action = MainActivity.ACTION_ASSIST_WAKE
             if (command.isNotBlank()) {
@@ -348,8 +377,12 @@ class FreakyWakeWordService : Service() {
             startActivity(launchIntent)
         } catch (_: Exception) {
         }
+        scheduleRestart()
+    }
+
+    private fun scheduleRestart() {
         mainHandler.postDelayed({
-            if (isRunning && !isPausedForActiveMic && !isDeviceLocked()) {
+            if (isRunning && !isPausedForActiveMic && !FreakyMicGate.isHeld() && !isDeviceLocked()) {
                 startVoskLoop()
             }
         }, 3600L)

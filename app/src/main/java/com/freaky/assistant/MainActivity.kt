@@ -58,6 +58,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Freaky is already open and listening on its own mic; no wake word needed.
+        FreakyMicGate.hold(this, "app")
+    }
+
+    override fun onPause() {
+        super.onPause()
+        FreakyMicGate.release(this, "app", delayMs = 800L)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -93,7 +104,7 @@ private fun FreakyApp(
     onConsumeWake: () -> Unit
 ) {
     val context = LocalContext.current
-    val controller = rememberFreakyController()
+    val controller = rememberFreakyController(resumeRecent = true)
     val appManager = remember(context) { FreakyAppManager(context.applicationContext) }
     val preferenceManager = remember(context) { FreakyPreferenceManager(context.applicationContext) }
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }

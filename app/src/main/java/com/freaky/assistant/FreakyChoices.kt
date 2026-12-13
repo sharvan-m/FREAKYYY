@@ -8,6 +8,9 @@ sealed class FreakyChoiceAction {
     data class Run(val command: FreakyCommand) : FreakyChoiceAction()
     data class LaunchApp(val app: FreakyApp) : FreakyChoiceAction()
     data object Cancel : FreakyChoiceAction()
+
+    /** Answers a question asked in the middle of a running task (e.g. "send it?"). */
+    data class Resolve(val answer: kotlinx.coroutines.CompletableDeferred<Boolean>, val value: Boolean) : FreakyChoiceAction()
 }
 
 enum class FreakyChoiceStyle { PRIMARY, NEUTRAL, DANGER }
@@ -50,11 +53,12 @@ data class FreakyPendingChoice(
 /** Decides which actions are sensitive enough that Freaky must ask before doing them. */
 object FreakySafety {
 
+    // Only truly sensitive things ask first. Opening, playing, viewing and searching never do,
+    // and sending a message is confirmed at the moment of sending (the agent pauses before Send).
     private val riskyGoalWords = Regex(
-        """\b(send|sent|post|publish|share|upload|reply|comment|delete|remove|erase|clear|wipe|uninstall|""" +
-            """pay|payment|transfer|upi|buy|purchase|order|checkout|book|subscribe|unsubscribe|""" +
-            """log\s*out|logout|sign\s*out|unfollow|block|report|reset|factory|format|forward|""" +
-            """accept|decline|approve)\b""",
+        """\b(delete|remove|erase|wipe|uninstall|pay|payment|transfer|upi|buy|purchase|order|checkout|""" +
+            """subscribe|unsubscribe|log\s*out|logout|sign\s*out|unfollow|block|report|reset|factory|format|""" +
+            """post|publish|upload|story)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -107,12 +111,14 @@ object FreakyChoiceResolver {
         "do it", "go ahead", "go on", "proceed", "please do", "of course", "definitely", "affirmative",
         "send", "send it", "call", "call him", "call her", "open", "open it", "turn on",
         // Tanglish / Hindi
-        "haan", "ha", "aama", "aamam", "seri", "sari", "podu", "pannu", "ok pannu"
+        "haan", "ha", "aama", "aamam", "seri", "sari", "podu", "pannu", "ok pannu", "anuppu", "send pannu",
+        "ஆமா", "ஆம்", "சரி", "அனுப்பு", "பண்ணு"
     )
     private val noWords = setOf(
         "no", "nope", "nah", "cancel", "stop", "don't", "dont", "do not", "never mind", "nevermind",
         "not now", "leave it", "skip", "abort", "wait",
-        "illa", "venda", "vendam", "vena", "nahi", "mat"
+        "illa", "venda", "vendam", "vena", "nahi", "mat", "anuppa venda",
+        "இல்ல", "இல்லை", "வேண்டாம்", "வேணாம்"
     )
     // "second" is unambiguous; a bare "one"/"2" only counts as the whole answer or after "number".
     private val ordinalWords = listOf(

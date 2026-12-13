@@ -28,6 +28,7 @@ enum class FreakyCommandType {
     CALL,
     SMS,
     WHATSAPP_SELF,
+    SCREEN_RECORD,
     READ_NOTIFICATIONS,
     REPLY_NOTIFICATION,
     WAKE_WORD,
@@ -54,7 +55,9 @@ data class FreakyCommand(
     val title: String = "",
     val location: String = "",
     /** True once the user has approved this action, so the safety gate does not ask twice. */
-    val confirmed: Boolean = false
+    val confirmed: Boolean = false,
+    /** Tamil-script version of [reply] for the Tamil voice (Tamil / Thanglish modes). */
+    val spoken: String = ""
 )
 
 object FreakyCommandHandler {
@@ -205,6 +208,7 @@ object FreakyCommandHandler {
         detectRingerMode(cleaned)?.let { return it }
         detectBrightness(cleaned)?.let { return it }
         detectMedia(cleaned)?.let { return it }
+        detectScreenRecord(cleaned)?.let { return it }
         detectGlobalAction(cleaned)?.let { return it }
         detectOpenSettings(cleaned)?.let { return it }
         detectTimer(cleaned)?.let { return it }
@@ -323,6 +327,11 @@ object FreakyCommandHandler {
                 Regex("""\b${Regex.escape(phrase)}\b""").containsMatchIn(noDots)
             }
         ) {
+            // "open messages app I mean the Google messages and read the unread messages" is a
+            // compound request, not an app name - let the AI route it.
+            val words = noDots.split(' ').count { it.isNotBlank() }
+            val compound = Regex("""\b(and|then|i mean|read|reply|send|search|tell|check|show|play)\b""").containsMatchIn(noDots)
+            if (words > 6 || compound) return unknown()
             return FreakyCommand(type = FreakyCommandType.OPEN_APP, appName = noDots)
         }
 
@@ -598,6 +607,17 @@ object FreakyCommandHandler {
             hour = hour24,
             minute = minute,
             message = "Freaky Alarm"
+        )
+    }
+
+    private fun detectScreenRecord(cleaned: String): FreakyCommand? {
+        val mentions = Regex("""\b(screen\s*record(?:ing|er)?|record\s+(?:my\s+|the\s+)?screen)\b""").containsMatchIn(cleaned)
+        if (!mentions) return null
+        val stop = Regex("""\b(stop|end|finish|turn\s+off|off)\b""").containsMatchIn(cleaned)
+        return FreakyCommand(
+            type = FreakyCommandType.SCREEN_RECORD,
+            enabled = !stop,
+            reply = if (stop) "Stopping screen recording." else "Starting screen recording."
         )
     }
 

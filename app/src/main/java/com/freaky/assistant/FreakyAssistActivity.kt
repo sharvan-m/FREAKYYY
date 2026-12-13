@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -74,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -255,8 +257,14 @@ fun FreakyAssistOverlay(
         }
     }
 
+    val gateContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(visible) {
-        if (!visible) controller.cancelListening()
+        if (visible) {
+            FreakyMicGate.hold(gateContext, "overlay")
+        } else {
+            controller.cancelListening()
+            FreakyMicGate.release(gateContext, "overlay", delayMs = 1500L)
+        }
     }
 
     BackHandler {
@@ -285,7 +293,7 @@ fun FreakyAssistOverlay(
         )
 
         EdgeGlow(
-            reveal = reveal.value,
+            reveal = { reveal.value },
             energy = when {
                 listening -> 0.65f + level * 0.9f
                 busy -> 0.75f
@@ -458,15 +466,8 @@ fun FreakyAssistOverlay(
                     maxLines = 3,
                     textStyle = TextStyle(color = FreakyColors.TextPrimary, fontSize = 15.sp),
                     cursorBrush = SolidColor(FreakyColors.Ice),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        val t = input.trim()
-                        if (t.isNotBlank()) {
-                            input = ""
-                            focusManager.clearFocus()
-                            controller.submit(t)
-                        }
-                    }),
+                    // Enter adds a new line; the round button sends.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (input.isEmpty()) {
@@ -518,56 +519,38 @@ fun FreakyAssistOverlay(
 /**
  * Luminous gradient border around the whole screen. It rises from the bottom edge up the
  * sides as [reveal] goes 0 -> 1, slowly rotates its colours, and swells with [energy].
+ *
+ * Performance: the sweep shader is built once and only its matrix changes per frame, and
+ * the soft halo uses the GPU blur (RenderEffect) instead of a CPU BlurMaskFilter, which
+ * made the overlay stutter as it opened.
  */
 @Composable
-private fun EdgeGlow(reveal: Float, energy: Float, fast: Boolean) {
+private fun EdgeGlow(reveal: () -> Float, energy: Float, fast: Boolean) {
     val t = rememberInfiniteTransition(label = "edge")
-    val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(if (fast) 2600 else 7000, easing = LinearEasing)), label = "edgeSpin")
-    val breathe by t.animateFloat(
+    val spin = t.animateFloat(0f, 360f, infiniteRepeatable(tween(if (fast) 2600 else 7000, easing = LinearEasing)), label = "edgeSpin")
+    val breathe = t.animateFloat(
         0.85f, 1.15f,
         infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), androidx.compose.animation.core.RepeatMode.Reverse),
         label = "edgeBreathe"
     )
-    val e by animateFloatAsState(energy, spring(stiffness = Spring.StiffnessLow), label = "edgeEnergy")
+    val e = animateFloatAsState(energy, spring(stiffness = Spring.StiffnessLow), label = "edgeEnergy")
 
-    Canvas(
-        Modifier
-            .fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    ) {
-        if (reveal <= 0f) return@Canvas
+    fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEdge(widthPx: Float, alpha: Float, matrix: android.graphics.Matrix, shader: android.graphics.SweepGradient) {
+        val r = reveal()
+        if (r <= 0f) return
+        shader.setLocalMatrix(matrix)
+        val strength = (e.value * breathe.value).coerceIn(0.2f, 1.8f)
         val corner = 44.dp.toPx()
-        val colors = listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet, Color(0xFFFF7AD9), FreakyColors.Ice, FreakyColors.Cyan)
-        val strength = (e * breathe).coerceIn(0.2f, 1.8f)
-        val c = Offset(size.width / 2f, size.height / 2f)
-        // Rotate only the gradient (not the border) so the colours travel around the edge.
-        val shader = android.graphics.SweepGradient(c.x, c.y, colors.map { it.toArgb() }.toIntArray(), null).apply {
-            setLocalMatrix(android.graphics.Matrix().apply { setRotate(spin, c.x, c.y) })
-        }
-        // One soft blurred halo plus one crisp line. Stacked translucent bands left visible
-        // inner outlines running behind the card and the voice bar.
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            val halo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.STROKE
-                this.shader = shader
-                strokeWidth = 14.dp.toPx() * (0.8f + 0.4f * strength)
-                alpha = (110 * strength).toInt().coerceIn(0, 255)
-                maskFilter = android.graphics.BlurMaskFilter(22.dp.toPx(), android.graphics.BlurMaskFilter.Blur.NORMAL)
-            }
-            val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.STROKE
-                this.shader = shader
-                strokeWidth = 3.dp.toPx()
-                alpha = (235 * strength.coerceAtMost(1f)).toInt().coerceIn(0, 255)
-            }
-            val inset = 1.5.dp.toPx()
-            val rect = android.graphics.RectF(inset, inset, size.width - inset, size.height - inset)
-            native.drawRoundRect(rect, corner, corner, halo)
-            native.drawRoundRect(rect, corner, corner, line)
-        }
-        // Reveal mask: light climbs from the bottom edge to the top as the overlay opens.
-        val top = size.height * (1f - reveal * 1.15f)
+        drawRoundRect(
+            brush = ShaderBrush(shader),
+            topLeft = Offset(widthPx / 2f, widthPx / 2f),
+            size = Size(size.width - widthPx, size.height - widthPx),
+            cornerRadius = CornerRadius(corner),
+            style = Stroke(width = widthPx),
+            alpha = (alpha * strength).coerceIn(0f, 1f)
+        )
+        // Light climbs from the bottom edge to the top as the overlay opens.
+        val top = size.height * (1f - r * 1.15f)
         drawRect(
             brush = Brush.verticalGradient(
                 0f to Color.Transparent,
@@ -577,17 +560,47 @@ private fun EdgeGlow(reveal: Float, energy: Float, fast: Boolean) {
             ),
             blendMode = BlendMode.DstIn
         )
-        // Bottom bloom.
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(FreakyColors.Blue.copy(alpha = 0.35f * strength * reveal), Color.Transparent),
-                center = Offset(size.width / 2f, size.height * 1.02f),
-                radius = size.width * 0.8f
-            ),
-            radius = size.width * 0.8f,
-            center = Offset(size.width / 2f, size.height * 1.02f)
-        )
     }
+
+    val colors = remember {
+        listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet, Color(0xFFFF7AD9), FreakyColors.Ice, FreakyColors.Cyan)
+            .map { it.toArgb() }.toIntArray()
+    }
+
+    // Soft halo (GPU-blurred layer).
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    renderEffect = androidx.compose.ui.graphics.BlurEffect(20.dp.toPx(), 20.dp.toPx())
+                }
+            }
+            .drawWithCache {
+                val shader = android.graphics.SweepGradient(size.width / 2f, size.height / 2f, colors, null)
+                val m = android.graphics.Matrix()
+                onDrawBehind {
+                    m.setRotate(spin.value, size.width / 2f, size.height / 2f)
+                    drawEdge(16.dp.toPx(), 0.55f, m, shader)
+                }
+            }
+    ) {}
+
+    // Crisp edge line.
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val shader = android.graphics.SweepGradient(size.width / 2f, size.height / 2f, colors, null)
+                val m = android.graphics.Matrix()
+                onDrawBehind {
+                    m.setRotate(spin.value, size.width / 2f, size.height / 2f)
+                    drawEdge(3.dp.toPx(), 0.95f, m, shader)
+                }
+            }
+    ) {}
 }
 
 /** A small living orb: a rotating colour gradient that swells with the voice. */

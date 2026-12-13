@@ -91,6 +91,11 @@ class FreakyAccessibilityService : AccessibilityService() {
     private var overlayStepView: TextView? = null
     private var overlayStatusView: TextView? = null
     private var overlayStopAction: (() -> Unit)? = null
+    private var overlayConfirmBox: LinearLayout? = null
+    private var overlayConfirmQuestion: TextView? = null
+    private var overlayConfirmYes: TextView? = null
+    private var overlayConfirmNo: TextView? = null
+    private var overlayOrbAnimator: android.animation.ObjectAnimator? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -119,23 +124,48 @@ class FreakyAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /** Small floating card that shows what Freaky is doing in another app, with a stop button. */
     fun showStatusOverlay(stepTag: String, statusText: String, onStop: (() -> Unit)? = null) {
         mainHandler.post {
             try {
                 overlayStopAction = onStop
-                if (overlayView == null) {
-                    createOverlayView()
-                }
-                overlayStepView?.text = stepTag
-                overlayStatusView?.text = statusText
+                if (overlayView == null) createOverlayView()
+                overlayStepView?.text = "Freaky · ${stepTag.trim()}"
+                overlayStatusView?.text = statusText.trim().replaceFirstChar { it.uppercase() }
             } catch (_: Exception) {
             }
         }
     }
 
+    /**
+     * Expands the floating card with a question and two buttons, e.g. right before Freaky taps
+     * Send in a chat. [onResult] gets true for the positive button.
+     */
+    fun showConfirmation(question: String, yesLabel: String, noLabel: String, onResult: (Boolean) -> Unit) {
+        mainHandler.post {
+            try {
+                if (overlayView == null) createOverlayView()
+                overlayConfirmQuestion?.text = question
+                overlayConfirmYes?.text = yesLabel
+                overlayConfirmNo?.text = noLabel
+                overlayConfirmYes?.setOnClickListener { clearConfirmation(); onResult(true) }
+                overlayConfirmNo?.setOnClickListener { clearConfirmation(); onResult(false) }
+                overlayConfirmBox?.visibility = android.view.View.VISIBLE
+                overlayConfirmBox?.alpha = 0f
+                overlayConfirmBox?.animate()?.alpha(1f)?.setDuration(180)?.start()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun clearConfirmation() {
+        mainHandler.post { overlayConfirmBox?.visibility = android.view.View.GONE }
+    }
+
     fun hideStatusOverlay() {
         mainHandler.post {
             try {
+                overlayOrbAnimator?.cancel()
                 val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
                 overlayView?.let { wm?.removeView(it) }
             } catch (_: Exception) {
@@ -144,6 +174,11 @@ class FreakyAccessibilityService : AccessibilityService() {
                 overlayStepView = null
                 overlayStatusView = null
                 overlayStopAction = null
+                overlayConfirmBox = null
+                overlayConfirmQuestion = null
+                overlayConfirmYes = null
+                overlayConfirmNo = null
+                overlayOrbAnimator = null
             }
         }
     }
@@ -152,88 +187,126 @@ class FreakyAccessibilityService : AccessibilityService() {
         val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
+        fun dpf(v: Float): Float = v * density
+        val ice = Color.parseColor("#BDEBFF")
 
-        val container = LinearLayout(this).apply {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            elevation = dpf(14f)
+            setPadding(dp(12), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00A0E19"))
+                cornerRadius = dpf(24f)
+                setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
+            }
+        }
+
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            elevation = dp(12).toFloat()
-            setPadding(dp(10), dp(7), dp(8), dp(7))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.parseColor("#F5051126"),
-                    Color.parseColor("#F50B234A"),
-                    Color.parseColor("#F5071834")
+        }
+        // Living orb: a sweep-gradient circle that slowly spins while Freaky works.
+        val orb = android.view.View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                gradientType = GradientDrawable.SWEEP_GRADIENT
+                colors = intArrayOf(
+                    Color.parseColor("#5CE1FF"), Color.parseColor("#3D8BFF"),
+                    Color.parseColor("#8E7CFF"), Color.parseColor("#FF7AD9"), Color.parseColor("#5CE1FF")
                 )
-            ).apply {
-                cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), Color.parseColor("#886DD9FF"))
             }
         }
-
-        // Mini Freaky squircle emblem matching the home orb
-        val badge = TextView(this).apply {
-            text = "F"
-            setTextColor(Color.parseColor("#F8FAFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#FF2A8EFF"), Color.parseColor("#FF0E3C7A"))
-            ).apply {
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#99C5F4FF"))
-            }
+        row.addView(orb, LinearLayout.LayoutParams(dp(24), dp(24)))
+        overlayOrbAnimator = android.animation.ObjectAnimator.ofFloat(orb, "rotation", 0f, 360f).apply {
+            duration = 1600
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            start()
         }
-        container.addView(badge, LinearLayout.LayoutParams(dp(28), dp(28)))
 
-        val textCol = LinearLayout(this).apply {
+        val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
-        }
-        val stepTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#8CE0FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.09f
-            isAllCaps = true
+            setPadding(dp(12), 0, dp(10), 0)
         }
         val statusTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#F8FAFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.parseColor("#F4F7FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        textCol.addView(stepTv)
-        textCol.addView(statusTv)
-        container.addView(
-            textCol,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
+        val stepTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E9CC0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+        }
+        texts.addView(statusTv)
+        texts.addView(stepTv)
+        row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val stopBtn = TextView(this).apply {
-            text = "STOP"
-            setTextColor(Color.parseColor("#FFD6D6"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.06f
+        val stop = TextView(this).apply {
+            text = "✕"
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setTextColor(Color.parseColor("#D0D8EE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            contentDescription = "Stop"
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#4D8F1E28"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#B3FF6B6B"))
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#1FFFFFFF"))
             }
             setOnClickListener {
                 overlayStopAction?.invoke()
                 hideStatusOverlay()
             }
         }
-        container.addView(stopBtn)
+        row.addView(stop, LinearLayout.LayoutParams(dp(32), dp(32)))
+        card.addView(row)
 
+        // Confirmation area (hidden until Freaky needs a yes/no).
+        val confirm = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = android.view.View.GONE
+            setPadding(0, dp(10), dp(2), dp(2))
+        }
+        val question = TextView(this).apply {
+            setTextColor(Color.parseColor("#F4F7FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setLineSpacing(dpf(2f), 1f)
+        }
+        confirm.addView(question)
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        fun pill(primary: Boolean) = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(if (primary) Color.WHITE else ice)
+            background = if (primary) {
+                GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(Color.parseColor("#5CE1FF"), Color.parseColor("#3D8BFF"), Color.parseColor("#8E7CFF"))
+                ).apply { cornerRadius = dpf(20f) }
+            } else {
+                GradientDrawable().apply {
+                    setColor(Color.parseColor("#1AFFFFFF"))
+                    cornerRadius = dpf(20f)
+                    setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+                }
+            }
+        }
+        val no = pill(false)
+        val yes = pill(true)
+        buttons.addView(no, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
+        buttons.addView(yes, LinearLayout.LayoutParams(0, dp(42), 1f))
+        confirm.addView(buttons)
+        card.addView(confirm)
+
+        val statusBar = resources.getIdentifier("status_bar_height", "dimen", "android")
+            .takeIf { it > 0 }?.let { resources.getDimensionPixelSize(it) } ?: dp(24)
         val params = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.86f).toInt(),
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -242,29 +315,24 @@ class FreakyAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = dp(14)
+            y = statusBar + dp(8)
+            windowAnimations = android.R.style.Animation_Toast
         }
 
-        // Allow dragging the floating bar cleanly out of the way if needed
-        var startRawX = 0f
+        // Drag vertically to move it out of the way.
         var startRawY = 0f
-        var startX = 0
         var startY = 0
-        container.setOnTouchListener { _, event ->
+        row.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startRawX = event.rawX
                     startRawY = event.rawY
-                    startX = params.x
                     startY = params.y
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - startRawX).toInt()
                     params.y = (startY + (event.rawY - startRawY).toInt()).coerceAtLeast(dp(6))
                     try {
-                        wm.updateViewLayout(container, params)
+                        wm.updateViewLayout(card, params)
                     } catch (_: Exception) {
                     }
                     true
@@ -273,10 +341,17 @@ class FreakyAccessibilityService : AccessibilityService() {
             }
         }
 
-        wm.addView(container, params)
-        overlayView = container
+        wm.addView(card, params)
+        card.alpha = 0f
+        card.translationY = -dpf(16f)
+        card.animate().alpha(1f).translationY(0f).setDuration(220).start()
+        overlayView = card
         overlayStepView = stepTv
         overlayStatusView = statusTv
+        overlayConfirmBox = confirm
+        overlayConfirmQuestion = question
+        overlayConfirmYes = yes
+        overlayConfirmNo = no
     }
 
     fun captureScreenState(maxElements: Int = 85): ScreenSnapshot {

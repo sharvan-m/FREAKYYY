@@ -21,7 +21,15 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
     /** True while Freaky is talking; the mic should not listen to its own voice. */
     @Volatile
     var isSpeaking: Boolean = false
-        private set
+        private set(value) {
+            if (field != value) {
+                field = value
+                onSpeakingChanged?.let { cb -> mainHandler.post { cb(value) } }
+            }
+        }
+
+    /** Called on the main thread when speech starts or stops. */
+    var onSpeakingChanged: ((Boolean) -> Unit)? = null
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) return
@@ -70,6 +78,18 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
             pending = message to onDone
             return
         }
+        // Tamil script goes to the native Tamil voice so Tamil / Thanglish sound natural.
+        val tamil = FreakyLanguage.hasTamilScript(spoken) &&
+            textToSpeech.isLanguageAvailable(TAMIL) >= TextToSpeech.LANG_AVAILABLE
+        if (tamil) {
+            textToSpeech.language = TAMIL
+            textToSpeech.setPitch(1.0f)
+            textToSpeech.setSpeechRate(0.95f)
+        } else {
+            textToSpeech.language = Locale("en", "IN")
+            textToSpeech.setPitch(0.78f)
+            textToSpeech.setSpeechRate(0.90f)
+        }
         val id = "FREAKY_${utteranceCounter.incrementAndGet()}"
         if (onDone != null) synchronized(doneCallbacks) { doneCallbacks[id] = onDone }
         val result = textToSpeech.speak(spoken.ifBlank { message }, TextToSpeech.QUEUE_FLUSH, null, id)
@@ -77,6 +97,10 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
             synchronized(doneCallbacks) { doneCallbacks.remove(id) }
             mainHandler.post(onDone)
         }
+    }
+
+    private companion object {
+        val TAMIL: Locale = Locale("ta", "IN")
     }
 
     fun stop() {

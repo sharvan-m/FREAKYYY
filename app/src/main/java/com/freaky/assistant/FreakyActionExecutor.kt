@@ -4,7 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.CancellationException
 
 sealed class FreakyExecutionOutcome {
-    data class Completed(val message: String) : FreakyExecutionOutcome()
+    /** [spoken] is an optional separate text for the voice (e.g. Tamil script for Thanglish). */
+    data class Completed(val message: String, val spoken: String = "") : FreakyExecutionOutcome()
 
     /** Freaky needs the user to confirm or pick before it can continue. */
     data class NeedsChoice(val pending: FreakyPendingChoice) : FreakyExecutionOutcome() {
@@ -21,13 +22,15 @@ object FreakyActionExecutor {
         appMatcher: FreakyAppMatcher = FreakyAppMatcher(appManager, FreakyPreferenceManager(context)),
         apiKey: String = "",
         backupApiKey: String = "",
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        /** Asked mid-task right before sending a message; false = don't send. */
+        confirm: suspend (String) -> Boolean = { true }
     ): FreakyExecutionOutcome {
         // Device and OEM APIs throw (SecurityException on a missing permission, vendor
         // RemoteExceptions); without this the whole app dies mid-conversation.
         FreakySafety.confirmationFor(command)?.let { return FreakyExecutionOutcome.NeedsChoice(it) }
         return try {
-            dispatch(context, command, appManager, appMatcher, apiKey, backupApiKey, onProgress)
+            dispatch(context, command, appManager, appMatcher, apiKey, backupApiKey, onProgress, confirm)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: SecurityException) {
@@ -44,7 +47,8 @@ object FreakyActionExecutor {
         appMatcher: FreakyAppMatcher,
         apiKey: String,
         backupApiKey: String,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        confirm: suspend (String) -> Boolean
     ): FreakyExecutionOutcome {
         return when (command.type) {
             FreakyCommandType.OPEN_APP -> executeOpenApp(command, appManager, appMatcher)
@@ -98,8 +102,17 @@ object FreakyActionExecutor {
                 FreakySystemActions.controlMedia(context, command.operation),
                 command.reply
             )
+            FreakyCommandType.SCREEN_RECORD -> finish(
+                FreakySystemActions.toggleScreenRecording(context, command.enabled),
+                preferOutcomeMessage = true
+            )
             FreakyCommandType.GLOBAL_ACTION -> finish(
-                FreakySystemActions.executeGlobalAction(context, command.target),
+                run {
+                    // Let Freaky's own card/keyboard leave the screen so the screenshot shows
+                    // what the user was looking at, not Freaky.
+                    if (command.target == "screenshot") kotlinx.coroutines.delay(750L)
+                    FreakySystemActions.executeGlobalAction(context, command.target)
+                },
                 preferOutcomeMessage = true,
                 plannedReply = command.reply
             )
@@ -221,7 +234,8 @@ object FreakyActionExecutor {
                         initialAppHint = "whatsapp",
                         appManager = appManager,
                         appMatcher = appMatcher,
-                        onProgress = onProgress
+                        onProgress = onProgress,
+                        confirmSend = confirm
                     )
                     FreakyExecutionOutcome.Completed(outcome.message)
                 }
@@ -270,7 +284,8 @@ object FreakyActionExecutor {
                     initialAppHint = command.appName,
                     appManager = appManager,
                     appMatcher = appMatcher,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    confirmSend = confirm
                 )
                 FreakyExecutionOutcome.Completed(outcome.message)
             }
@@ -289,7 +304,8 @@ object FreakyActionExecutor {
                 FreakyExecutionOutcome.Completed(outcome.message)
             }
             FreakyCommandType.CHAT -> FreakyExecutionOutcome.Completed(
-                command.reply.ifBlank { "I didn't catch a response." }
+                command.reply.ifBlank { "I didn't catch a response." },
+                spoken = command.spoken
             )
             FreakyCommandType.UNKNOWN -> FreakyExecutionOutcome.Completed(
                 "I didn't understand that command."

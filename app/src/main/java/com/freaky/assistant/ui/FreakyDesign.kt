@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -93,7 +94,11 @@ object FreakyColors {
     val UserBubble = Brush.linearGradient(listOf(Color(0xFF2F6FE0), Color(0xFF5B4FE0)))
 }
 
-/** Slow, living background: three soft colour blobs drifting over the night colour. */
+/**
+ * Slow, living background: three soft colour blobs drifting over the night colour.
+ * Each blob is drawn once into its own layer and only moved with a GPU transform, so the
+ * background costs almost nothing per frame (redrawing gradients every frame made typing lag).
+ */
 @Composable
 fun AuroraBackground(
     modifier: Modifier = Modifier,
@@ -101,7 +106,8 @@ fun AuroraBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val t = rememberInfiniteTransition(label = "aurora")
-    val phase by t.animateFloat(
+    // Kept as State and read only inside graphicsLayer, so no recomposition per frame.
+    val phase = t.animateFloat(
         initialValue = 0f,
         targetValue = (2 * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(26000, easing = LinearEasing)),
@@ -112,26 +118,38 @@ fun AuroraBackground(
             .fillMaxSize()
             .background(FreakyColors.Night)
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            fun blob(cx: Float, cy: Float, r: Float, color: Color, alpha: Float) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(color.copy(alpha = alpha * intensity), Color.Transparent),
-                        center = Offset(cx, cy),
-                        radius = r
-                    ),
-                    radius = r,
-                    center = Offset(cx, cy)
-                )
-            }
-            blob(w * (0.15f + 0.10f * cos(phase)), h * (0.12f + 0.05f * sin(phase)), w * 0.85f, FreakyColors.Blue, 0.22f)
-            blob(w * (0.90f + 0.08f * sin(phase * 1.3f)), h * (0.45f + 0.08f * cos(phase)), w * 0.75f, FreakyColors.Violet, 0.16f)
-            blob(w * (0.40f + 0.12f * cos(phase * 0.7f)), h * (1.02f + 0.03f * sin(phase)), w * 0.95f, FreakyColors.Cyan, 0.12f)
-        }
+        AuroraBlob(phase, FreakyColors.Blue, 0.22f * intensity, 0.15f, 0.12f) { p -> Offset(0.10f * cos(p), 0.05f * sin(p)) }
+        AuroraBlob(phase, FreakyColors.Violet, 0.16f * intensity, 0.90f, 0.45f) { p -> Offset(0.08f * sin(p * 1.3f), 0.08f * cos(p)) }
+        AuroraBlob(phase, FreakyColors.Cyan, 0.12f * intensity, 0.40f, 1.02f) { p -> Offset(0.12f * cos(p * 0.7f), 0.03f * sin(p)) }
         content()
     }
+}
+
+/** One cached radial blob centred at ([cx],[cy]) (fractions of the screen), drifting by [drift]. */
+@Composable
+private fun AuroraBlob(
+    phase: androidx.compose.runtime.State<Float>,
+    color: Color,
+    alpha: Float,
+    cx: Float,
+    cy: Float,
+    drift: (Float) -> Offset
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val d = drift(phase.value)
+                translationX = (cx - 0.5f + d.x) * size.width
+                translationY = (cy - 0.5f + d.y) * size.height
+            }
+            .drawWithCache {
+                val r = size.width * 0.85f
+                val c = Offset(size.width / 2f, size.height / 2f)
+                val brush = Brush.radialGradient(listOf(color.copy(alpha = alpha), Color.Transparent), center = c, radius = r)
+                onDrawBehind { drawCircle(brush, radius = r, center = c) }
+            }
+    )
 }
 
 /** Scales a little when pressed - every tappable thing in Freaky uses this for tactile feedback. */

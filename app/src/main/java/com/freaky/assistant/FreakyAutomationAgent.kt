@@ -22,7 +22,9 @@ object FreakyAutomationAgent {
         initialAppHint: String = "",
         appManager: FreakyAppManager = FreakyAppManager(context),
         appMatcher: FreakyAppMatcher = FreakyAppMatcher(appManager, FreakyPreferenceManager(context)),
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        /** Asked right before Freaky taps Send; return false to stop without sending. */
+        confirmSend: suspend (String) -> Boolean = { true }
     ): SystemActionOutcome {
         val service = FreakyAccessibilityService.instance
         if (service == null) {
@@ -44,10 +46,15 @@ object FreakyAutomationAgent {
         val stepHistory = mutableListOf<String>()
         val learnedProcedures = FreakyMemoryStore(context).asProcedurePromptBlock()
         val sentTexts = mutableSetOf<String>()
+        var lastSentOriginal: String? = null
         var pendingTypedText: String? = null
+        val goalNeedsSend = Regex("""\b(send|sent|message|text|reply|type)\b""", RegexOption.IGNORE_CASE).containsMatchIn(goal) &&
+            Regex("""\b(send|reply)\b""", RegexOption.IGNORE_CASE).containsMatchIn(goal)
+        var prematureDoneRejections = 0
         var lastActionSignature = ""
         var repeatedActionCount = 0
         val targetAccount = accountSwitchTarget(goal)
+        val appNames by lazy { appManager.getInstalledApps().associate { it.packageName to it.name } }
         var switchTapped = false
 
         fun publishProgress(stepTag: String, detail: String) {
@@ -79,11 +86,8 @@ object FreakyAutomationAgent {
                     }
                 }
                 val screenshot = service.captureScreenshotBase64()
-                val screenLabel = snapshot.packageName.substringAfterLast('.').ifBlank { "screen" }
-                publishProgress(
-                    stepTag,
-                    if (screenshot != null) "Seeing $screenLabel..." else "Analyzing $screenLabel..."
-                )
+                val appLabel = appNames[snapshot.packageName]
+                publishProgress(stepTag, if (appLabel != null) "Looking at $appLabel…" else "Looking at the screen…")
 
                 val plan = FreakyGeminiClient.planUiStep(
                     goal = goal,
@@ -107,6 +111,15 @@ object FreakyAutomationAgent {
                     publishProgress(stepTag, decision.reason)
                 }
 
+                // A send task is not finished until Freaky itself has sent the message in this run;
+                // an old bubble with the same text must not be reported as "sent".
+                if (goalNeedsSend && sentTexts.isEmpty() && (decision.goalMet || decision.action == "done") &&
+                    prematureDoneRejections < 2
+                ) {
+                    prematureDoneRejections++
+                    stepHistory.add("NOT DONE: nothing has been typed and sent in this task yet (no CONFIRMED_SENT). Type the message and tap Send.")
+                    continue
+                }
                 // Stop the moment the goal is reached instead of wandering on.
                 if (decision.goalMet && decision.action != "fail") {
                     return SystemActionOutcome(true, decision.reason.ifBlank { "Done." })
@@ -122,7 +135,7 @@ object FreakyAutomationAgent {
                         } else {
                             "Stopped repeating the same action."
                         }
-                        return SystemActionOutcome(sentTexts.isNotEmpty(), doneMsg)
+                        return SystemActionOutcome(sentTexts.isNotEmpty(), if (sentTexts.isNotEmpty()) "Sent \"${lastSentOriginal}\"." else doneMsg)
                     }
                 } else {
                     lastActionSignature = actionSig
@@ -131,9 +144,10 @@ object FreakyAutomationAgent {
 
                 when (decision.action) {
                     "done" -> {
+                        val sent = sentTexts.lastOrNull()
                         return SystemActionOutcome(
                             true,
-                            decision.reason.ifBlank { "Task completed." }
+                            if (sent != null) "Sent \"${lastSentOriginal ?: sent}\"." else decision.reason.ifBlank { "Done." }
                         )
                     }
                     "fail" -> {
@@ -164,10 +178,16 @@ object FreakyAutomationAgent {
                         val looksLikeSend = label.contains("send", ignoreCase = true) ||
                             decision.reason.contains("send", ignoreCase = true)
                         if (looksLikeSend && pendingTypedText == null && sentTexts.isNotEmpty()) {
-                            return SystemActionOutcome(true, "Message already sent.")
+                            return SystemActionOutcome(true, "Sent \"${lastSentOriginal ?: "the message"}\".")
                         }
                         if (targetAccount != null && label.contains(targetAccount, ignoreCase = true)) {
                             switchTapped = true
+                        }
+                        if (looksLikeSend && pendingTypedText != null) {
+                            publishProgress(stepTag, "Ready to send")
+                            if (!confirmSend("I've typed \"${pendingTypedText}\". Should I send it?")) {
+                                return SystemActionOutcome(true, "Okay, I didn't send it.")
+                            }
                         }
                         val ok = when {
                             element != null -> service.clickNode(element)
@@ -176,6 +196,7 @@ object FreakyAutomationAgent {
                             else -> false
                         }
                         if (ok && looksLikeSend && pendingTypedText != null) {
+                            lastSentOriginal = pendingTypedText
                             sentTexts.add(pendingTypedText!!.lowercase())
                             stepHistory.add("CONFIRMED_SENT: '$pendingTypedText' (DO NOT send again)")
                             pendingTypedText = null
@@ -194,7 +215,13 @@ object FreakyAutomationAgent {
                         val looksLikeSend = decision.reason.contains("send", ignoreCase = true) ||
                             (pendingTypedText != null && decision.x >= 800)
                         if (looksLikeSend && pendingTypedText == null && sentTexts.isNotEmpty()) {
-                            return SystemActionOutcome(true, "Message already sent.")
+                            return SystemActionOutcome(true, "Sent \"${lastSentOriginal ?: "the message"}\".")
+                        }
+                        if (looksLikeSend && pendingTypedText != null) {
+                            publishProgress(stepTag, "Ready to send")
+                            if (!confirmSend("I've typed \"${pendingTypedText}\". Should I send it?")) {
+                                return SystemActionOutcome(true, "Okay, I didn't send it.")
+                            }
                         }
                         val ok = if (decision.x in 0..1000 && decision.y in 0..1000) {
                             service.dispatchTapNormalized(decision.x, decision.y)
@@ -202,6 +229,7 @@ object FreakyAutomationAgent {
                             false
                         }
                         if (ok && looksLikeSend && pendingTypedText != null) {
+                            lastSentOriginal = pendingTypedText
                             sentTexts.add(pendingTypedText!!.lowercase())
                             stepHistory.add("CONFIRMED_SENT: '$pendingTypedText' (DO NOT send again)")
                             pendingTypedText = null
@@ -218,7 +246,7 @@ object FreakyAutomationAgent {
                         if (typedNormalized.isNotBlank() && typedNormalized in sentTexts &&
                             goal.contains("send", ignoreCase = true)
                         ) {
-                            return SystemActionOutcome(true, "Message already sent.")
+                            return SystemActionOutcome(true, "Sent \"${lastSentOriginal ?: "the message"}\".")
                         }
                         val element = snapshot.elements.firstOrNull { it.index == decision.nodeIndex }
                         if (element == null && decision.x in 0..1000 && decision.y in 0..1000) {

@@ -31,9 +31,10 @@ import kotlinx.coroutines.withContext
  */
 class FreakyAssistantController(
     context: Context,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    resumeRecent: Boolean = false
 ) {
-    private val appContext = context.applicationContext
+    private val appContext = context.applicationContext.also { FreakyLanguage.load(it) }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val appManager = FreakyAppManager(appContext)
@@ -41,7 +42,13 @@ class FreakyAssistantController(
     private val appMatcher = FreakyAppMatcher(appManager, preferenceManager)
     private val memoryStore = FreakyMemoryStore(appContext)
     private val conversationStore = FreakyConversationStore(appContext)
-    private val speaker = FreakySpeaker(appContext)
+    private val speaker = FreakySpeaker(appContext).apply {
+        // Keep the wake listener deaf to Freaky's own voice.
+        onSpeakingChanged = { speaking ->
+            if (speaking) FreakyMicGate.hold(appContext, "speaking")
+            else FreakyMicGate.release(appContext, "speaking", delayMs = 900L)
+        }
+    }
 
     // ---- Observable state -------------------------------------------------------------------
 
@@ -179,6 +186,7 @@ class FreakyAssistantController(
     /** User tapped one of the choice buttons. */
     fun choose(choice: FreakyChoice) {
         if (pending == null) return
+        speaker.stop() // answered: stop reading the question at once
         cancelListening()
         appendMessage(isUser = true, text = choice.label)
         runChoice(choice)
@@ -187,6 +195,7 @@ class FreakyAssistantController(
     private fun runChoice(choice: FreakyChoice) {
         pending = null
         when (val action = choice.action) {
+            is FreakyChoiceAction.Resolve -> action.answer.complete(action.value)
             FreakyChoiceAction.Cancel -> respond("Okay, I won't do that.")
             is FreakyChoiceAction.LaunchApp -> {
                 if (appManager.launchApp(action.app)) {
@@ -206,7 +215,10 @@ class FreakyAssistantController(
 
     private suspend fun execute(command: FreakyCommand, apiKey: String, backupKey: String) {
         // In-app automation needs the real screen, so the overlay must move away before it starts.
-        val needsScreen = command.type == FreakyCommandType.UI_TASK || command.type == FreakyCommandType.WHATSAPP_SELF
+        val needsScreen = command.type == FreakyCommandType.UI_TASK ||
+            command.type == FreakyCommandType.WHATSAPP_SELF ||
+            command.type == FreakyCommandType.SCREEN_RECORD ||
+            (command.type == FreakyCommandType.GLOBAL_ACTION && command.target == "screenshot")
         if (needsScreen && FreakySafety.confirmationFor(command) == null) {
             onExternalAction?.invoke()
         }
@@ -217,18 +229,42 @@ class FreakyAssistantController(
             appMatcher = appMatcher,
             apiKey = apiKey,
             backupApiKey = backupKey,
-            onProgress = { line -> onMain { recordProgress(line) } }
+            onProgress = { line -> onMain { recordProgress(line) } },
+            confirm = { question -> confirmMidTask(question) }
         )
         when (outcome) {
             is FreakyExecutionOutcome.Completed -> {
                 val isError = outcome.message.startsWith("Error", ignoreCase = true)
-                respond(outcome.message, isError = isError)
+                var (display, speech) = if (outcome.spoken.isNotBlank()) {
+                    outcome.message to outcome.spoken
+                } else {
+                    FreakyLanguage.split(outcome.message)
+                }
+                // Freaky's own action messages are English; say them in Tamil / Thanglish too.
+                if (!isError && FreakyLanguage.needsLocalizing && !FreakyLanguage.hasTamilScript(display) &&
+                    command.type != FreakyCommandType.CHAT && command.type != FreakyCommandType.WEB_ANSWER
+                ) {
+                    FreakyGeminiClient.localize(display, apiKey, backupKey)?.let { localized ->
+                        val parts = FreakyLanguage.split(localized)
+                        display = parts.first
+                        speech = parts.second
+                    }
+                }
+                respond(display, isError = isError, spoken = spokenFor(command, speech))
                 // Another app is now in front (opened, dialing, camera...): step aside so it is visible.
                 if (!isError && command.type in externalTypes) onExternalAction?.invoke()
             }
             is FreakyExecutionOutcome.NeedsChoice -> {
                 pending = outcome.pending
-                respond(outcome.pending.question, listenAfter = true)
+                var (display, speech) = outcome.pending.question to outcome.pending.question
+                if (FreakyLanguage.needsLocalizing) {
+                    FreakyGeminiClient.localize(display, apiKey, backupKey)?.let { localized ->
+                        val parts = FreakyLanguage.split(localized)
+                        display = parts.first
+                        speech = parts.second
+                    }
+                }
+                respond(display, listenAfter = true, spoken = speech)
             }
         }
     }
@@ -284,14 +320,20 @@ class FreakyAssistantController(
         persist()
     }
 
-    private fun respond(text: String, isError: Boolean = false, listenAfter: Boolean = false, speak: Boolean = true) {
+    private fun respond(
+        text: String,
+        isError: Boolean = false,
+        listenAfter: Boolean = false,
+        speak: Boolean = true,
+        spoken: String = text
+    ) {
         appendMessage(isUser = false, text = text, isError = isError)
         if (!speak || !speakReplies) {
             if (listenAfter) startListening()
             return
         }
         cancelListening()
-        speaker.speak(text, onDone = if (listenAfter) {
+        speaker.speak(spoken, onDone = if (listenAfter) {
             {
                 // Re-open the mic so the user can just say "yes" or a name.
                 if (pending != null) startListening()
@@ -323,8 +365,8 @@ class FreakyAssistantController(
         hint = ""
         partialTranscript = ""
         isListening = true
-        FreakyWakeWordService.setPausedForActiveMic(appContext, true)
-        recognizer.startListening("en-IN")
+        FreakyMicGate.hold(appContext, "listening")
+        recognizer.startListening(FreakyLanguage.recognizerTag())
     }
 
     fun cancelListening() {
@@ -336,7 +378,7 @@ class FreakyAssistantController(
         isListening = false
         micLevel = 0f
         partialTranscript = ""
-        FreakyWakeWordService.setPausedForActiveMic(appContext, false)
+        FreakyMicGate.release(appContext, "listening", delayMs = 400L)
     }
 
     fun onMicPermissionResult(granted: Boolean) {
@@ -412,11 +454,73 @@ class FreakyAssistantController(
         }
     }
 
+    /**
+     * Asks a yes/no in the middle of a running task (the agent calls this right before
+     * tapping Send). Answerable from the floating card in the other app, the chat buttons,
+     * or by voice. Suspends the task until answered.
+     */
+    private suspend fun confirmMidTask(question: String): Boolean {
+        val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        onMain {
+            pending = FreakyPendingChoice(
+                question = question,
+                isConfirmation = true,
+                choices = listOf(
+                    FreakyChoice("Send", action = FreakyChoiceAction.Resolve(answer, true), style = FreakyChoiceStyle.PRIMARY),
+                    FreakyChoice("Don't send", action = FreakyChoiceAction.Resolve(answer, false))
+                )
+            )
+            FreakyAccessibilityService.instance?.showConfirmation(question, "Send", "Don't send") { ok ->
+                onMain {
+                    if (pending?.question == question) {
+                        speaker.stop()
+                        cancelListening()
+                        appendMessage(isUser = true, text = if (ok) "Send" else "Don't send")
+                        pending = null
+                    }
+                    answer.complete(ok)
+                }
+            }
+            respond(question, listenAfter = true)
+        }
+        return try {
+            answer.await()
+        } finally {
+            FreakyAccessibilityService.instance?.clearConfirmation()
+            onMain { if (pending?.question == question) pending = null }
+        }
+    }
+
+    /**
+     * What Freaky says aloud for a finished action. Answers to questions are read in full;
+     * actions get a short confirmation ("Sent "Hi".", "Opening Instagram.") instead of
+     * reading a whole paragraph.
+     */
+    private fun spokenFor(command: FreakyCommand, message: String): String {
+        val informational = command.type in setOf(
+            FreakyCommandType.CHAT, FreakyCommandType.WEB_ANSWER, FreakyCommandType.MEMORY_RECALL,
+            FreakyCommandType.READ_NOTIFICATIONS, FreakyCommandType.WIFI_INFO, FreakyCommandType.MEDIA_COUNT
+        )
+        if (informational) return message
+        val first = message.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { message }
+        val words = first.split(' ')
+        return if (words.size <= 14) first else words.take(14).joinToString(" ") + "."
+    }
+
     fun release() {
         activeJob?.cancel()
         cancelListening()
         recognizer.destroy()
         speaker.shutdown()
+    }
+
+    init {
+        // Reopening the app shortly after leaving it continues the same chat, like a messenger.
+        if (resumeRecent) {
+            conversationStore.listConversations().firstOrNull()
+                ?.takeIf { System.currentTimeMillis() - it.updatedAt < 30 * 60_000L }
+                ?.let { openConversation(it) }
+        }
     }
 
     private fun onMain(block: () -> Unit) {
@@ -433,10 +537,10 @@ private val externalTypes = setOf(
 )
 
 @Composable
-fun rememberFreakyController(): FreakyAssistantController {
+fun rememberFreakyController(resumeRecent: Boolean = false): FreakyAssistantController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val controller = remember(context) { FreakyAssistantController(context, scope) }
+    val controller = remember(context) { FreakyAssistantController(context, scope, resumeRecent) }
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }

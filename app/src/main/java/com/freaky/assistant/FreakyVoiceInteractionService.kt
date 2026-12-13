@@ -31,7 +31,24 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.freaky.assistant.ui.theme.FreakyTheme
 
-class FreakyVoiceInteractionService : VoiceInteractionService()
+class FreakyVoiceInteractionService : VoiceInteractionService() {
+    companion object {
+        /** Set while Freaky is the active assistant, so the wake word can open its session directly. */
+        @Volatile
+        var instance: FreakyVoiceInteractionService? = null
+            private set
+    }
+
+    override fun onReady() {
+        super.onReady()
+        instance = this
+    }
+
+    override fun onShutdown() {
+        instance = null
+        super.onShutdown()
+    }
+}
 
 class FreakyRecognitionService : RecognitionService() {
     override fun onStartListening(recognizerIntent: Intent?, listener: Callback?) {
@@ -185,7 +202,6 @@ class FreakyVoiceInteractionSession(context: Context) :
 
     override fun onHide() {
         visible.value = false
-        FreakyWakeWordService.setPausedForActiveMic(context, false)
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
         super.onHide()
     }

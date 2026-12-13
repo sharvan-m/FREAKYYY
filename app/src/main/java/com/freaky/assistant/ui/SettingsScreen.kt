@@ -245,6 +245,43 @@ fun FreakySettingsScreen(
                             Spacer(Modifier.height(22.dp))
                         }
 
+                        if (visible("language", "tamil", "thanglish", "english", "voice")) {
+                            SectionLabel("Language")
+                            SettingsGroup {
+                                var mode by remember { mutableStateOf(com.freaky.assistant.FreakyLanguage.load(context)) }
+                                com.freaky.assistant.FreakyLanguage.Mode.entries.forEachIndexed { i, m ->
+                                    if (i > 0) GroupDivider()
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .pressable {
+                                                mode = m
+                                                com.freaky.assistant.FreakyLanguage.set(context, m)
+                                            }
+                                            .padding(vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(m.label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                            Text(m.subtitle, color = FreakyColors.TextSecondary, fontSize = 12.sp)
+                                        }
+                                        val selected = mode == m
+                                        Box(
+                                            Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(if (selected) FreakyColors.AccentBrush else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                                                .border(1.5.dp, if (selected) Color.Transparent else FreakyColors.StrokeStrong, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (selected) FreakyIconView(FreakyIcon.Check, Color.White, 12.dp)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(22.dp))
+                        }
+
                         val showAssistant = visible("assistant", "power button", "default")
                         val showWake = visible("hey freaky", "wake word", "listen", "voice")
                         val showShizuku = visible("shizuku", "off-screen", "background", "automation")

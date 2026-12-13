@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -98,7 +99,7 @@ fun FreakyHomeScreen(
     onOpenSettings: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var inputFocused by remember { mutableStateOf(false) }
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val messages = controller.messages
@@ -183,7 +184,7 @@ fun FreakyHomeScreen(
                 ) { empty ->
                     if (empty) {
                         EmptyState(
-                            compact = keyboardOpen,
+                            typing = inputFocused || inputText.isNotEmpty(),
                             onSuggestion = { controller.submit(it) }
                         )
                     } else {
@@ -239,6 +240,7 @@ fun FreakyHomeScreen(
                     isListening = controller.isListening,
                     micLevel = controller.micLevel,
                     onSend = ::send,
+                    onFocusChange = { inputFocused = it },
                     onMic = {
                         focusManager.clearFocus()
                         controller.toggleListening()
@@ -304,8 +306,13 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun EmptyState(compact: Boolean, onSuggestion: (String) -> Unit) {
+private fun EmptyState(typing: Boolean, onSuggestion: (String) -> Unit) {
+    // No layout or text-size changes here while the keyboard animates: the suggestions only
+    // fade (a draw-phase alpha), so typing never re-lays out the screen and nothing stutters.
     val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+    val chipsAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (typing) 0f else 1f, tween(if (typing) 90 else 220), label = "chipsAlpha"
+    )
     Column(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.Center,
@@ -313,41 +320,44 @@ private fun EmptyState(compact: Boolean, onSuggestion: (String) -> Unit) {
     ) {
         AnimatedVisibility(
             visibleState = appear,
-            enter = fadeIn(tween(500)) + slideInVertically(tween(600, easing = FastOutSlowInEasing)) { it / 3 }
+            enter = fadeIn(tween(450)) + slideInVertically(tween(550, easing = FastOutSlowInEasing)) { it / 3 }
         ) {
             Text(
-                if (compact) "How can I help you today?" else "How can I help\nyou today?",
+                "How can I help\nyou today?",
                 style = TextStyle(
                     brush = Brush.linearGradient(listOf(FreakyColors.TextPrimary, FreakyColors.Ice)),
-                    fontSize = if (compact) 24.sp else 34.sp,
-                    lineHeight = if (compact) 30.sp else 42.sp,
+                    fontSize = 32.sp,
+                    lineHeight = 40.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-1).sp,
                     textAlign = TextAlign.Center
                 )
             )
         }
-        AnimatedVisibility(visible = !compact, enter = fadeIn(tween(400, delayMillis = 250)), exit = fadeOut(tween(120))) {
-            Column(Modifier.padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                suggestions.chunked(2).forEachIndexed { row, pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                        pair.forEachIndexed { col, s ->
-                            val chipState = remember { MutableTransitionState(false).apply { targetState = true } }
-                            AnimatedVisibility(
-                                visibleState = chipState,
-                                enter = fadeIn(tween(350, delayMillis = 300 + (row * 2 + col) * 70)) +
-                                    slideInVertically(tween(450, delayMillis = 300 + (row * 2 + col) * 70)) { it }
+        Column(
+            Modifier
+                .padding(top = 26.dp)
+                .graphicsLayer { alpha = chipsAlpha },
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            suggestions.chunked(2).forEachIndexed { row, pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                    pair.forEachIndexed { col, s ->
+                        val chipState = remember { MutableTransitionState(false).apply { targetState = true } }
+                        AnimatedVisibility(
+                            visibleState = chipState,
+                            enter = fadeIn(tween(320, delayMillis = 250 + (row * 2 + col) * 60)) +
+                                slideInVertically(tween(420, delayMillis = 250 + (row * 2 + col) * 60)) { it }
+                        ) {
+                            Box(
+                                Modifier
+                                    .pressable(enabled = !typing) { onSuggestion(s) }
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(FreakyColors.Glass)
+                                    .border(1.dp, FreakyColors.Stroke, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 11.dp)
                             ) {
-                                Box(
-                                    Modifier
-                                        .pressable { onSuggestion(s) }
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(FreakyColors.Glass)
-                                        .border(1.dp, FreakyColors.Stroke, RoundedCornerShape(16.dp))
-                                        .padding(horizontal = 14.dp, vertical = 11.dp)
-                                ) {
-                                    Text(s, color = FreakyColors.TextSecondary, fontSize = 13.sp)
-                                }
+                                Text(s, color = FreakyColors.TextSecondary, fontSize = 13.sp)
                             }
                         }
                     }
@@ -521,7 +531,8 @@ fun FreakyInputBar(
     isListening: Boolean,
     micLevel: Float,
     onSend: () -> Unit,
-    onMic: () -> Unit
+    onMic: () -> Unit,
+    onFocusChange: (Boolean) -> Unit = {}
 ) {
     val t = rememberInfiniteTransition(label = "inputBar")
     val idlePulse by t.animateFloat(0.94f, 1.06f, infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "idle")
@@ -552,12 +563,14 @@ fun FreakyInputBar(
             BasicTextField(
                 value = text,
                 onValueChange = onTextChange,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { onFocusChange(it.isFocused) },
                 maxLines = 5,
                 textStyle = TextStyle(color = FreakyColors.TextPrimary, fontSize = 15.sp, lineHeight = 21.sp),
                 cursorBrush = SolidColor(ice),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (!isThinking) onSend() }),
+                // Enter adds a new line; sending is the send button's job.
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (text.isEmpty()) {

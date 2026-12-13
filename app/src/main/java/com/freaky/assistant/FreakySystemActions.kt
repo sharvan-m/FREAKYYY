@@ -307,6 +307,41 @@ object FreakySystemActions {
         }
     }
 
+    /**
+     * Starts or stops the phone's built-in screen recorder through its Quick Settings tile
+     * (there is no public API for it). Confirms the "Start" dialog some ROMs show.
+     */
+    suspend fun toggleScreenRecording(context: Context, start: Boolean): SystemActionOutcome {
+        val svc = FreakyAccessibilityService.instance
+            ?: return SystemActionOutcome(false, "Turn on Freaky Device Control so I can use the screen recorder.")
+        val tileWords = listOf("screen record", "screen recording", "screen recorder", "record screen", "screenrecord")
+        svc.performGlobal("quick_settings")
+        delay(900L)
+        repeat(3) { page ->
+            val snap = svc.captureScreenState(140)
+            val tile = snap.elements.firstOrNull { el ->
+                val l = el.label.lowercase(Locale.ROOT)
+                tileWords.any { l.contains(it) }
+            }
+            if (tile != null) {
+                svc.clickNode(tile)
+                delay(1100L)
+                if (start) {
+                    // Some recorders ask first ("Start recording?").
+                    svc.findAndClickLabel(listOf("start recording", "start now", "start"), timeoutMs = 1500L)
+                }
+                delay(300L)
+                svc.performGlobal("back")
+                return SystemActionOutcome(true, if (start) "Screen recording started." else "Screen recording stopped.")
+            }
+            // Tile may be on the next Quick Settings page.
+            svc.scroll("right")
+            delay(500L)
+        }
+        svc.performGlobal("back")
+        return SystemActionOutcome(false, "I couldn't find the Screen recording tile in Quick Settings.")
+    }
+
     const val WHATSAPP_SELF_CHAT_GOAL =
         "Open the user's OWN WhatsApp chat (the chat with themselves). In WhatsApp tap the search bar " +
             "and type \"You\"; open the chat whose name ends with \"(You)\" or is labelled \"Message yourself\". " +

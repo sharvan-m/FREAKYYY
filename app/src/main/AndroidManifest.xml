@@ -100,6 +100,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|density|uiMode"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.Freaky"
@@ -114,6 +115,7 @@
 
         <activity
             android:name=".FreakyAssistActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|density|uiMode"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTop"

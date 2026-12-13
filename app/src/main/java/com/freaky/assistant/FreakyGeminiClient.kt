@@ -124,7 +124,7 @@ If asked who or what you are, say you are Freaky, an Android assistant. Never co
 Understand English and Tanglish (Tamil written in Latin script, e.g., "alarm vei", "torch podu", "open pannu", "bluetooth off pannu", "call pannu").
 Always reply ONLY with a single valid JSON object matching this schema:
 {
-  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
+  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "SCREEN_RECORD" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
   "appName": string (for OPEN_APP, or browser app for WEB_SEARCH like "brave"/"chrome", or starting app for UI_TASK),
   "target": string (for DEVICE_TOGGLE: "bluetooth"|"wifi"|"mobile_data"|"hotspot"|"airplane_mode"|"auto_rotate"|"location"|"battery_saver"|"dark_mode"|"extra_dim"|"nfc"; for VOLUME stream: "media"|"ring"|"alarm"|"notification"|"call"; for RINGER_MODE: "normal"|"vibrate"|"silent"; for GLOBAL_ACTION: "back"|"home"|"recents"|"notifications"|"quick_settings"|"screenshot"|"lock_screen"|"power_dialog"; for OPEN_SETTINGS: "bluetooth"|"wifi"|"data_usage"|"notification_history"|"nfc"|"display"|"extra_dim"|"sound"|"battery"|"location"|"apps"|"storage"|"accessibility"|"security"|"general"; for WEB_SEARCH: full URL like "https://www.youtube.com" or search query; for EMAIL: recipient email; else ""),
   "operation": string (for VOLUME: "up"|"down"|"set"|"mute"|"unmute"|"max"; for BRIGHTNESS: "up"|"down"|"set"|"auto"|"max"|"min"; for MEDIA: "play_pause"|"play"|"pause"|"next"|"previous"|"stop"; else ""),
@@ -142,6 +142,7 @@ Always reply ONLY with a single valid JSON object matching this schema:
 }
 What you can do on this phone (answer "what can you do" from this list): open any app, call or text contacts (you ask which person when a name matches several), read and reply to notifications, open the user's own WhatsApp chat, alarms and timers, flashlight, Wi-Fi/Bluetooth/data/hotspot/airplane/rotation/location/battery-saver/dark-mode/NFC toggles, volume, brightness, DND and ringer, media controls, screenshots and navigation, Settings pages, web and YouTube search, live answers via web search, QR scanning, camera, email and calendar, photo counts, remembering facts about the user, learning app tricks, and multi-step automation inside any app (UI_TASK).
 Rules:
+- For starting or stopping the phone's screen recorder, use "SCREEN_RECORD" with "enabled": true to start, false to stop. For a screenshot use GLOBAL_ACTION "screenshot".
 - For "open my account/chat in WhatsApp", "message myself on WhatsApp" or "my own WhatsApp chat" with nothing to send, use "WHATSAPP_SELF". To SEND something to their own WhatsApp, use "UI_TASK" and say in "message" that the target is the chat named "(You)" / "Message yourself".
 - Freaky itself asks the user before anything sensitive (sending, posting, deleting, paying, account changes), so still route those requests normally; never refuse them.
 - KNOWLEDGE: for general knowledge, how-to, explanations, maths, coding, definitions, health/finance basics, history and science, answer with "CHAT" directly from your own knowledge - specific, correct and helpful, not vague. Only use "WEB_ANSWER" when the answer depends on current or changing facts.
@@ -193,6 +194,7 @@ Reply ONLY with a single valid JSON object:
   "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
 }
 Rules:
+- When you return "done", "reason" is a SHORT past-tense confirmation of what happened (max 8 words), e.g. "Switched to sharvan.m.", "Opened Wi-Fi settings.", "Found 3 unread chats." Never a long explanation.
 - GOAL CHECK FIRST, EVERY STEP: before choosing any action, look at the current screen and ask "is the user's goal already achieved here?". If yes, set "goalMet": true and "action": "done" with a one-line confirmation. Never take another action after the goal is met.
 - DO EXACTLY WHAT WAS ASKED, NOTHING MORE: never open posts, reels, stories, feeds, DMs, profiles, notifications or settings that the goal did not ask for, and never "explore" after finishing.
 - ACCOUNT SWITCHING (Instagram, YouTube, Gmail, etc.): open the account switcher, tap the requested account, then as soon as the app shows that account's username/name as the active account, return done. Do not tap anything else.
@@ -201,7 +203,7 @@ Rules:
 - PREFER DIRECT SHORTCUTS IN SETTINGS: When opening Wi-Fi Settings use {"action":"open_settings","appName":"wifi"}; when opening Developer Options / Wireless Debugging use {"action":"open_settings","appName":"developer"} directly instead of guessing search queries.
 - NEVER WANDER OR TAP UNRELATED SETTINGS: Only click, type, or toggle the EXACT setting requested in Goal. Never tap unrelated items (like Mock Modem, OEM unlocking, USB debugging, DSU Loader, or demo mode).
 - DEVELOPER OPTIONS LAYOUT (Wireless debugging): Inside Developer options, "Wireless debugging" is under the "Debugging" header right below "USB debugging" / "Revoke adb debugging authorizations" / "Apps from unverified developers", and ABOVE the "Networking" section. If you see "Networking" / "Wi-Fi scan throttling", scroll "up".
-- CRITICAL MESSAGE-SENDING RULE: If the goal asks to send a message (e.g. "type HI and send"), send it AT MOST ONCE. Once you have typed the message and tapped Send—or if you see the sent message bubble already present in the screenshot or in Previous steps—immediately return "done". NEVER re-type or re-send the same message.
+- CRITICAL MESSAGE-SENDING RULE: If the goal asks to send a message (e.g. "type HI and send"), send it exactly once. A message counts as sent ONLY if Previous steps contain "CONFIRMED_SENT" for it. Older chat bubbles with the same text were sent before this task and do NOT count - you must still type and send it. After CONFIRMED_SENT, immediately return "done" and never re-send.
 - MULTI-PART GOALS IN ONE APP: If the user asks for two actions in the same app (e.g. "open wireless debugging and wifi setting in settings"), complete part 1 first (verify it opened on screen), then immediately use "open_settings" / "back" / Search to complete part 2, then return "done" summarizing both once part 2 is open on screen.
 - To search inside Android Settings, look for "Search settings" (often a pill at the bottom or top of Settings) and click/tap it first, then use "type" with the search query into the search field.
 - Whenever the UI tree is empty, incomplete, or shows visual/game/image elements (e.g., Unity/Flutter canvas, buttons without text, animal/image quizzes), look at the screenshot and use "tap_xy" with normalized 0..1000 coordinates (0,0 = top-left; 1000,1000 = bottom-right).
@@ -525,7 +527,7 @@ Rules:
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", WEB_ANSWER_PROMPT))
+                    JSONArray().put(JSONObject().put("text", (WEB_ANSWER_PROMPT + " " + FreakyLanguage.proseRule()).trim()))
                 )
             )
             .put(
@@ -693,6 +695,24 @@ Rules:
         }
         (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
     }
+
+    /**
+     * Rewrites one of Freaky's own short messages (e.g. "Flashlight turned on.") in the user's
+     * chosen language. Returns "display @@SPEECH@@ speech", or null to keep the original.
+     */
+    suspend fun localize(text: String, apiKey: String, backupApiKey: String = ""): String? =
+        withContext(Dispatchers.IO) {
+            if ((apiKey.isBlank() && backupApiKey.isBlank()) || text.isBlank()) return@withContext null
+            val prompt = "Say this to the user naturally, same meaning, just as short: \"$text\". " +
+                "Output only the sentence (then the speech line as instructed). Keep names, numbers and app names unchanged."
+            val payload = buildProseAnswerPayload(prompt, withGoogleSearch = false)
+            val outcome = if (apiKey.isNotBlank()) {
+                executeWithFailover(apiKey, backupApiKey, payload, FreakyLanguage.proseRule(), prompt)
+            } else {
+                executeBackupProvider(backupApiKey, payload, FreakyLanguage.proseRule(), prompt, jsonMode = false)
+            }
+            (outcome as? HttpOutcome.Success)?.text?.trim()?.trim('"')?.takeIf { it.isNotBlank() }
+        }
 
     suspend fun summarizeConversationTitle(
         messages: List<FreakyChatMessage>,
@@ -1142,7 +1162,7 @@ Rules:
         val root = JSONObject()
         val today = java.text.SimpleDateFormat("EEEE, d MMMM yyyy, h:mm a", java.util.Locale.ENGLISH)
             .format(java.util.Date())
-        val base = "${SYSTEM_PROMPT.trim()}\n\nCurrent date and time on the user's phone: $today."
+        val base = "${SYSTEM_PROMPT.trim()}\n\nCurrent date and time on the user's phone: $today.\n${FreakyLanguage.routingRule()}"
         val instruction = if (memoryBlock.isBlank()) base else "$base\n\n$memoryBlock"
         root.put(
             "systemInstruction",
@@ -1195,6 +1215,7 @@ Rules:
             val obj = JSONObject(cleaned)
             val action = obj.optString("action", "CHAT").uppercase().trim()
             val reply = obj.optString("reply", "").trim()
+            val speech = obj.optString("speech", "").trim()
             val target = obj.optString("target", "").trim()
             val operation = obj.optString("operation", "").trim()
             val levelPercent = obj.optInt("levelPercent", -1)
@@ -1338,6 +1359,11 @@ Rules:
                     contactQuery = obj.optString("contactQuery", "").trim(),
                     reply = reply
                 )
+                "SCREEN_RECORD" -> FreakyCommand(
+                    type = FreakyCommandType.SCREEN_RECORD,
+                    enabled = obj.optBoolean("enabled", true),
+                    reply = reply
+                )
                 "WHATSAPP_SELF" -> FreakyCommand(
                     type = FreakyCommandType.WHATSAPP_SELF,
                     appName = "whatsapp",
@@ -1383,7 +1409,7 @@ Rules:
                     reply = reply.ifBlank { "I heard you, but I'm not sure how to respond." }
                 )
             }
-            GeminiRouteResult.Success(command)
+            GeminiRouteResult.Success(if (speech.isNotBlank()) command.copy(spoken = speech) else command)
         } catch (_: Exception) {
             GeminiRouteResult.Error("Error: Invalid AI response.")
         }
