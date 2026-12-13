@@ -33,7 +33,9 @@ data class UiStepDecision(
     val text: String = "",
     val direction: String = "down",
     val appName: String = "",
-    val reason: String = ""
+    val reason: String = "",
+    /** The planner judged the goal already satisfied on the current screen. */
+    val goalMet: Boolean = false
 )
 
 sealed class GeminiUiPlanResult {
@@ -122,7 +124,7 @@ If asked who or what you are, say you are Freaky, an Android assistant. Never co
 Understand English and Tanglish (Tamil written in Latin script, e.g., "alarm vei", "torch podu", "open pannu", "bluetooth off pannu", "call pannu").
 Always reply ONLY with a single valid JSON object matching this schema:
 {
-  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
+  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
   "appName": string (for OPEN_APP, or browser app for WEB_SEARCH like "brave"/"chrome", or starting app for UI_TASK),
   "target": string (for DEVICE_TOGGLE: "bluetooth"|"wifi"|"mobile_data"|"hotspot"|"airplane_mode"|"auto_rotate"|"location"|"battery_saver"|"dark_mode"|"extra_dim"|"nfc"; for VOLUME stream: "media"|"ring"|"alarm"|"notification"|"call"; for RINGER_MODE: "normal"|"vibrate"|"silent"; for GLOBAL_ACTION: "back"|"home"|"recents"|"notifications"|"quick_settings"|"screenshot"|"lock_screen"|"power_dialog"; for OPEN_SETTINGS: "bluetooth"|"wifi"|"data_usage"|"notification_history"|"nfc"|"display"|"extra_dim"|"sound"|"battery"|"location"|"apps"|"storage"|"accessibility"|"security"|"general"; for WEB_SEARCH: full URL like "https://www.youtube.com" or search query; for EMAIL: recipient email; else ""),
   "operation": string (for VOLUME: "up"|"down"|"set"|"mute"|"unmute"|"max"; for BRIGHTNESS: "up"|"down"|"set"|"auto"|"max"|"min"; for MEDIA: "play_pause"|"play"|"pause"|"next"|"previous"|"stop"; else ""),
@@ -136,9 +138,14 @@ Always reply ONLY with a single valid JSON object matching this schema:
   "title": string (email subject or calendar event title),
   "location": string (calendar event location),
   "message": string (alarm/timer label, SMS body, email body, calendar description, or exact full goal string for UI_TASK),
-  "reply": string (short, natural spoken response under 25 words)
+  "reply": string (natural spoken response: under 25 words for actions; for CHAT knowledge answers up to 80 words, clear and specific)
 }
+What you can do on this phone (answer "what can you do" from this list): open any app, call or text contacts (you ask which person when a name matches several), read and reply to notifications, open the user's own WhatsApp chat, alarms and timers, flashlight, Wi-Fi/Bluetooth/data/hotspot/airplane/rotation/location/battery-saver/dark-mode/NFC toggles, volume, brightness, DND and ringer, media controls, screenshots and navigation, Settings pages, web and YouTube search, live answers via web search, QR scanning, camera, email and calendar, photo counts, remembering facts about the user, learning app tricks, and multi-step automation inside any app (UI_TASK).
 Rules:
+- For "open my account/chat in WhatsApp", "message myself on WhatsApp" or "my own WhatsApp chat" with nothing to send, use "WHATSAPP_SELF". To SEND something to their own WhatsApp, use "UI_TASK" and say in "message" that the target is the chat named "(You)" / "Message yourself".
+- Freaky itself asks the user before anything sensitive (sending, posting, deleting, paying, account changes), so still route those requests normally; never refuse them.
+- KNOWLEDGE: for general knowledge, how-to, explanations, maths, coding, definitions, health/finance basics, history and science, answer with "CHAT" directly from your own knowledge - specific, correct and helpful, not vague. Only use "WEB_ANSWER" when the answer depends on current or changing facts.
+- Use the conversation so far to resolve "him", "her", "that", "it" and follow-up questions, but never repeat an earlier action unless asked.
 - NEVER say you cannot change Bluetooth, Wi-Fi, volume, brightness, DND, or device settings! You HAVE those tools above.
 - A QUESTION MUST NEVER CHANGE DEVICE STATE. If the user asks what something is, whether it is on, which network/device is connected, or "... or not" (e.g. "which bluetooth is connected", "is wifi on", "is nfc turned on or not"), they want a STATUS REPORT, not a toggle. Never answer those with DEVICE_TOGGLE. Use "WIFI_INFO" for Wi-Fi, and for anything else use "UI_TASK" with the question copied into "message" so the state is read and reported back. Only use DEVICE_TOGGLE when the user gives an instruction to turn something on or off.
 - For Bluetooth/Wi-Fi/Mobile Data/Hotspot/Airplane/Auto-Rotate/Battery Saver/Dark Mode/Extra Dim/Location/NFC on/off, use "DEVICE_TOGGLE" with "target" and "enabled". Never map "extra dim" to "dark_mode".
@@ -182,9 +189,14 @@ Reply ONLY with a single valid JSON object:
   "text": string (text to type for "type", else ""),
   "direction": "up" | "down" | "left" | "right" (for "scroll"),
   "appName": string (for "launch_app", app name to open; or for "open_settings": "data_usage"|"nfc"|"notification_history"|"bluetooth"|"wifi"|"extra_dim"|"developer"|"general"),
+  "goalMet": boolean (true ONLY if the current screen already shows the goal's end state),
   "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
 }
 Rules:
+- GOAL CHECK FIRST, EVERY STEP: before choosing any action, look at the current screen and ask "is the user's goal already achieved here?". If yes, set "goalMet": true and "action": "done" with a one-line confirmation. Never take another action after the goal is met.
+- DO EXACTLY WHAT WAS ASKED, NOTHING MORE: never open posts, reels, stories, feeds, DMs, profiles, notifications or settings that the goal did not ask for, and never "explore" after finishing.
+- ACCOUNT SWITCHING (Instagram, YouTube, Gmail, etc.): open the account switcher, tap the requested account, then as soon as the app shows that account's username/name as the active account, return done. Do not tap anything else.
+- "My WhatsApp account" / "my own chat" / "message myself" means the chat with the user's own number, shown as "<name> (You)" or "Message yourself".
 - When a matching interactive [index] exists in the UI tree, prefer "click" with "nodeIndex".
 - PREFER DIRECT SHORTCUTS IN SETTINGS: When opening Wi-Fi Settings use {"action":"open_settings","appName":"wifi"}; when opening Developer Options / Wireless Debugging use {"action":"open_settings","appName":"developer"} directly instead of guessing search queries.
 - NEVER WANDER OR TAP UNRELATED SETTINGS: Only click, type, or toggle the EXACT setting requested in Goal. Never tap unrelated items (like Mock Modem, OEM unlocking, USB debugging, DSU Loader, or demo mode).
@@ -688,29 +700,32 @@ Rules:
         backupApiKey: String = ""
     ): String? = withContext(Dispatchers.IO) {
         if (apiKey.isBlank() && backupApiKey.isBlank()) return@withContext null
-        val transcript = messages
-            .filter { !it.isError && it.text.isNotBlank() }
-            .take(10)
-            .joinToString("\n") { msg ->
-                val role = if (msg.isUser) "User" else "Freaky"
-                "$role: ${msg.text.take(160)}"
-            }
+        val usable = messages.filter { !it.isError && it.text.isNotBlank() }
+        // Sample the whole thread - its opening and its latest turns - so the title reflects
+        // what the conversation became, not just how it started.
+        val sampled = if (usable.size <= 14) usable else usable.take(4) + usable.takeLast(10)
+        val transcript = sampled.joinToString("\n") { msg ->
+            val role = if (msg.isUser) "User" else "Freaky"
+            "$role: ${msg.text.take(160)}"
+        }
         if (transcript.isBlank()) return@withContext null
-        val prompt = "Create a concise 3-6 word title summarizing this entire chat (plain text, no quotes, no punctuation at the end):\n$transcript"
+        val prompt = "Write a short title (3-7 words) that captures what this WHOLE conversation is about, " +
+            "like a chat-app thread heading. If it covers several things, name the main theme. " +
+            "Plain text only: no quotes, no emoji, no trailing punctuation.\n\n$transcript"
         val payload = buildProseAnswerPayload(prompt, withGoogleSearch = false)
         val outcome = if (apiKey.isNotBlank()) {
             executeWithFailover(
                 primaryKey = apiKey,
                 backupKey = backupApiKey,
                 geminiJson = payload,
-                groqSystemPrompt = "Return only a 3-6 word title summarizing the whole conversation.",
+                groqSystemPrompt = "Return only a 3-7 word title summarizing the whole conversation.",
                 groqUserPrompt = prompt
             )
         } else {
             executeBackupProvider(
                 backupKey = backupApiKey,
                 geminiJson = payload,
-                groqSystemPrompt = "Return only a 3-6 word title summarizing the whole conversation.",
+                groqSystemPrompt = "Return only a 3-7 word title summarizing the whole conversation.",
                 groqUserPrompt = prompt,
                 jsonMode = false
             )
@@ -1125,11 +1140,10 @@ Rules:
         memoryBlock: String = ""
     ): String {
         val root = JSONObject()
-        val instruction = if (memoryBlock.isBlank()) {
-            SYSTEM_PROMPT.trim()
-        } else {
-            "${SYSTEM_PROMPT.trim()}\n\n$memoryBlock"
-        }
+        val today = java.text.SimpleDateFormat("EEEE, d MMMM yyyy, h:mm a", java.util.Locale.ENGLISH)
+            .format(java.util.Date())
+        val base = "${SYSTEM_PROMPT.trim()}\n\nCurrent date and time on the user's phone: $today."
+        val instruction = if (memoryBlock.isBlank()) base else "$base\n\n$memoryBlock"
         root.put(
             "systemInstruction",
             JSONObject().put(
@@ -1324,6 +1338,11 @@ Rules:
                     contactQuery = obj.optString("contactQuery", "").trim(),
                     reply = reply
                 )
+                "WHATSAPP_SELF" -> FreakyCommand(
+                    type = FreakyCommandType.WHATSAPP_SELF,
+                    appName = "whatsapp",
+                    reply = reply
+                )
                 "SMS" -> FreakyCommand(
                     type = FreakyCommandType.SMS,
                     phoneNumber = obj.optString("phoneNumber", "").trim(),
@@ -1382,7 +1401,8 @@ Rules:
                 text = obj.optString("text", ""),
                 direction = obj.optString("direction", "down").lowercase().trim(),
                 appName = obj.optString("appName", "").trim(),
-                reason = obj.optString("reason", "").trim()
+                reason = obj.optString("reason", "").trim(),
+                goalMet = obj.optBoolean("goalMet", false)
             )
             GeminiUiPlanResult.Success(step)
         } catch (e: Exception) {

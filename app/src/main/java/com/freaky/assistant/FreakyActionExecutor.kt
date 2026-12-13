@@ -5,8 +5,11 @@ import kotlinx.coroutines.CancellationException
 
 sealed class FreakyExecutionOutcome {
     data class Completed(val message: String) : FreakyExecutionOutcome()
-    data class NeedsConfirmation(val app: FreakyApp, val message: String) : FreakyExecutionOutcome()
-    data class NeedsSelection(val apps: List<FreakyApp>, val message: String) : FreakyExecutionOutcome()
+
+    /** Freaky needs the user to confirm or pick before it can continue. */
+    data class NeedsChoice(val pending: FreakyPendingChoice) : FreakyExecutionOutcome() {
+        val message: String get() = pending.question
+    }
 }
 
 object FreakyActionExecutor {
@@ -22,6 +25,7 @@ object FreakyActionExecutor {
     ): FreakyExecutionOutcome {
         // Device and OEM APIs throw (SecurityException on a missing permission, vendor
         // RemoteExceptions); without this the whole app dies mid-conversation.
+        FreakySafety.confirmationFor(command)?.let { return FreakyExecutionOutcome.NeedsChoice(it) }
         return try {
             dispatch(context, command, appManager, appMatcher, apiKey, backupApiKey, onProgress)
         } catch (cancellation: CancellationException) {
@@ -191,16 +195,40 @@ object FreakyActionExecutor {
                 FreakySystemActions.openCamera(context, videoMode = command.enabled),
                 command.reply
             )
-            FreakyCommandType.CALL -> finish(
-                FreakySystemActions.dialNumber(
-                    context = context,
-                    phoneNumber = command.phoneNumber,
-                    contactQuery = command.contactQuery
-                ),
-                preferOutcomeMessage = true,
-                plannedReply = command.reply
-            )
-            FreakyCommandType.SMS -> finish(
+            FreakyCommandType.CALL -> {
+                disambiguateContact(context, command, verb = "call")?.let { return it }
+                finish(
+                    FreakySystemActions.dialNumber(
+                        context = context,
+                        phoneNumber = command.phoneNumber,
+                        contactQuery = command.contactQuery
+                    ),
+                    preferOutcomeMessage = true,
+                    plannedReply = command.reply
+                )
+            }
+            FreakyCommandType.WHATSAPP_SELF -> {
+                val direct = FreakySystemActions.openWhatsAppSelfChat(context)
+                if (direct.success) {
+                    FreakyExecutionOutcome.Completed(direct.message)
+                } else {
+                    onProgress("Finding your own chat in WhatsApp...")
+                    val outcome = FreakyAutomationAgent.runTask(
+                        context = context,
+                        goal = FreakySystemActions.WHATSAPP_SELF_CHAT_GOAL,
+                        apiKey = apiKey,
+                        backupApiKey = backupApiKey,
+                        initialAppHint = "whatsapp",
+                        appManager = appManager,
+                        appMatcher = appMatcher,
+                        onProgress = onProgress
+                    )
+                    FreakyExecutionOutcome.Completed(outcome.message)
+                }
+            }
+            FreakyCommandType.SMS -> {
+                disambiguateContact(context, command, verb = "message")?.let { return it }
+                finish(
                 FreakySystemActions.composeSms(
                     context = context,
                     phoneNumber = command.phoneNumber,
@@ -209,7 +237,8 @@ object FreakyActionExecutor {
                 ),
                 preferOutcomeMessage = true,
                 plannedReply = command.reply
-            )
+                )
+            }
             FreakyCommandType.READ_NOTIFICATIONS -> finish(
                 FreakyNotificationListenerService.readSummarizedMessages(
                     context = context,
@@ -292,10 +321,7 @@ object FreakyActionExecutor {
                 val app = result.apps.firstOrNull()
                     ?: return FreakyExecutionOutcome.Completed("I couldn't identify that app.")
                 if (result.requiresConfirmation) {
-                    FreakyExecutionOutcome.NeedsConfirmation(
-                        app = app,
-                        message = "Do you want me to open ${app.name}?"
-                    )
+                    confirmOpen(app)
                 } else if (appManager.launchApp(app)) {
                     FreakyExecutionOutcome.Completed("Opening ${app.name}")
                 } else {
@@ -305,16 +331,92 @@ object FreakyActionExecutor {
             AppMatchType.SUGGESTION -> {
                 val app = result.apps.firstOrNull()
                     ?: return FreakyExecutionOutcome.Completed(result.message)
-                FreakyExecutionOutcome.NeedsConfirmation(
-                    app = app,
-                    message = "Do you want me to open ${app.name}?"
-                )
+                confirmOpen(app)
             }
-            AppMatchType.MULTIPLE -> FreakyExecutionOutcome.NeedsSelection(
-                apps = result.apps,
-                message = result.message
+            AppMatchType.MULTIPLE -> FreakyExecutionOutcome.NeedsChoice(
+                FreakyPendingChoice(
+                    question = result.message,
+                    isConfirmation = false,
+                    choices = result.apps.take(6).map { app ->
+                        FreakyChoice(label = app.name, action = FreakyChoiceAction.LaunchApp(app))
+                    } + FreakyChoice(label = "Cancel", action = FreakyChoiceAction.Cancel)
+                )
             )
             AppMatchType.NOT_FOUND -> FreakyExecutionOutcome.Completed(result.message)
         }
+    }
+
+    private fun confirmOpen(app: FreakyApp) = FreakyExecutionOutcome.NeedsChoice(
+        FreakyPendingChoice(
+            question = "Do you want me to open ${app.name}?",
+            isConfirmation = true,
+            choices = listOf(
+                FreakyChoice(
+                    label = "Open",
+                    action = FreakyChoiceAction.LaunchApp(app),
+                    style = FreakyChoiceStyle.PRIMARY
+                ),
+                FreakyChoice(label = "No", action = FreakyChoiceAction.Cancel)
+            )
+        )
+    )
+
+    /**
+     * "Call Arun" with three Aruns in Contacts must not silently ring the first one. When the
+     * name matches several people, ask which one. When it matches one person only loosely
+     * (e.g. "call mom" -> "Mom Office"), confirm first. An exact single match goes straight through.
+     */
+    private fun disambiguateContact(
+        context: Context,
+        command: FreakyCommand,
+        verb: String
+    ): FreakyExecutionOutcome? {
+        if (command.phoneNumber.isNotBlank() || command.contactQuery.isBlank() || command.confirmed) return null
+        val matches = FreakySystemActions.findContacts(context, command.contactQuery)
+        if (matches.isEmpty()) return null // dialNumber/composeSms explain "not found" / permission.
+        val query = command.contactQuery.trim()
+        fun runFor(contact: ResolvedContact) = FreakyChoiceAction.Run(
+            command.copy(phoneNumber = contact.phoneNumber, contactQuery = contact.displayName, confirmed = true)
+        )
+        if (matches.size == 1) {
+            val only = matches.first()
+            if (only.displayName.equals(query, ignoreCase = true)) return null
+            return FreakyExecutionOutcome.NeedsChoice(
+                FreakyPendingChoice(
+                    question = "Did you mean ${only.displayName}? Should I $verb them?",
+                    isConfirmation = true,
+                    choices = listOf(
+                        FreakyChoice(
+                            label = if (verb == "call") "Call" else "Message",
+                            detail = only.phoneNumber,
+                            action = runFor(only),
+                            style = FreakyChoiceStyle.PRIMARY
+                        ),
+                        FreakyChoice(label = "No", action = FreakyChoiceAction.Cancel)
+                    )
+                )
+            )
+        }
+        val shown = matches.take(5)
+        val distinctNames = shown.map { it.displayName }.distinct()
+        val names = if (distinctNames.size <= 3) {
+            distinctNames.joinToString(", ")
+        } else {
+            distinctNames.take(3).joinToString(", ") + " and ${matches.size - 3} more"
+        }
+        return FreakyExecutionOutcome.NeedsChoice(
+            FreakyPendingChoice(
+                question = "I found ${matches.size} contacts matching \"$query\": $names. Who should I $verb?",
+                isConfirmation = false,
+                choices = shown.map { contact ->
+                    FreakyChoice(
+                        label = contact.displayName,
+                        detail = contact.phoneNumber,
+                        action = runFor(contact),
+                        voiceAliases = listOf(contact.phoneNumber.takeLast(4))
+                    )
+                } + FreakyChoice(label = "Cancel", action = FreakyChoiceAction.Cancel)
+            )
+        )
     }
 }

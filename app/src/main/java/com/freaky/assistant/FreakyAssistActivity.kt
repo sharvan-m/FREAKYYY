@@ -2,20 +2,30 @@ package com.freaky.assistant
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,7 +39,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -46,7 +55,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,55 +65,76 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import com.freaky.assistant.ui.ChoicePanel
+import com.freaky.assistant.ui.FreakyColors
+import com.freaky.assistant.ui.FreakyIcon
+import com.freaky.assistant.ui.FreakyIconView
+import com.freaky.assistant.ui.ThinkingDots
+import com.freaky.assistant.ui.pressable
+import com.freaky.assistant.ui.rememberShimmer
 import com.freaky.assistant.ui.theme.FreakyTheme
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Translucent floating assistant activity triggered by silent "Hey Freaky" hotword
- * or ASSIST/VOICE_COMMAND intents when outside the VoiceInteractionSession.
+ * Translucent floating assistant activity, used by the "Hey Freaky" wake word and by
+ * ASSIST / VOICE_COMMAND intents. The power button uses the same overlay inside
+ * [FreakyVoiceInteractionSession].
  */
 class FreakyAssistActivity : ComponentActivity() {
 
-    private val incomingWakeCommand = mutableStateOf<String?>(null)
-    private val incomingVoiceTrigger = mutableStateOf(false)
-    private val incomingWakeTick = mutableIntStateOf(0)
+    private val wakeCommand = mutableStateOf<String?>(null)
+    private val voiceTrigger = mutableStateOf(false)
+    private val openTick = mutableIntStateOf(0)
+    private val visible = mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consumeWakeIntent(intent)
-
         setContent {
             FreakyTheme {
-                FreakyEdgeGlowAssistantOverlay(
-                    wakeTick = incomingWakeTick.intValue,
-                    wakeCommand = incomingWakeCommand.value,
-                    voiceTrigger = incomingVoiceTrigger.value,
+                FreakyAssistOverlay(
+                    openTick = openTick.intValue,
+                    visible = visible.value,
+                    wakeCommand = wakeCommand.value,
+                    voiceTrigger = voiceTrigger.value,
                     onConsumeWake = {
-                        incomingWakeCommand.value = null
-                        incomingVoiceTrigger.value = false
+                        wakeCommand.value = null
+                        voiceTrigger.value = false
                     },
                     onOpenFullApp = {
                         startActivity(
-                            Intent(this, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            }
+                            Intent(this, MainActivity::class.java).addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            )
                         )
                         finish()
                     },
+                    // Another app is coming to the front: stay alive behind it so a running task
+                    // continues, instead of finishing and cancelling it.
+                    onStepAside = { moveTaskToBack(true) },
                     onDismiss = { finish() }
                 )
             }
@@ -118,6 +147,16 @@ class FreakyAssistActivity : ComponentActivity() {
         consumeWakeIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        visible.value = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        visible.value = false
+    }
+
     private fun consumeWakeIntent(intent: Intent?) {
         intent ?: return
         val cmd = intent.getStringExtra(MainActivity.EXTRA_WAKE_COMMAND)?.trim()
@@ -126,568 +165,451 @@ class FreakyAssistActivity : ComponentActivity() {
             intent.action == MainActivity.ACTION_ASSIST_WAKE ||
             intent.getBooleanExtra(MainActivity.EXTRA_VOICE_TRIGGER, false)
         if (!cmd.isNullOrBlank()) {
-            incomingWakeCommand.value = cmd
-            incomingVoiceTrigger.value = false
-            incomingWakeTick.intValue++
-        } else if (assist) {
-            incomingVoiceTrigger.value = true
-            incomingWakeCommand.value = null
-            incomingWakeTick.intValue++
+            wakeCommand.value = cmd
+            voiceTrigger.value = false
+        } else {
+            wakeCommand.value = null
+            voiceTrigger.value = assist
         }
+        openTick.intValue++
     }
 }
 
 /**
- * Google-Assistant-style bottom luminous edge glow + liquid-glass floating Freaky bar.
- * Shared between FreakyVoiceInteractionSession (power button / corner swipe) and FreakyAssistActivity.
+ * Freaky's floating assistant: a luminous edge that rises around the screen (reacting to the
+ * user's voice), a glass reply card and the input capsule. Every opening is a fresh session.
  */
 @Composable
-fun FreakyEdgeGlowAssistantOverlay(
-    wakeTick: Int,
+fun FreakyAssistOverlay(
+    openTick: Int,
+    visible: Boolean,
     wakeCommand: String?,
     voiceTrigger: Boolean,
     onConsumeWake: () -> Unit,
     onOpenFullApp: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onStepAside: () -> Unit = onDismiss
 ) {
-    val context = LocalContext.current
+    val controller = rememberFreakyController()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    var input by remember { mutableStateOf("") }
+    val reveal = remember { Animatable(0f) }
+    var leaving by remember { mutableStateOf(false) }
 
-    val freakySpeaker = remember(context) { FreakySpeaker(context.applicationContext) }
-    val appManager = remember(context) { FreakyAppManager(context.applicationContext) }
-    val preferenceManager = remember(context) { FreakyPreferenceManager(context.applicationContext) }
-    val appMatcher = remember(appManager, preferenceManager) { FreakyAppMatcher(appManager, preferenceManager) }
-    val memoryStore = remember(context) { FreakyMemoryStore(context.applicationContext) }
-
-    var inputText by remember { mutableStateOf("") }
-    var userQuery by remember { mutableStateOf("") }
-    var replyText by remember { mutableStateOf("") }
-    var isThinking by remember { mutableStateOf(false) }
-    var isListening by remember { mutableStateOf(false) }
-    var networkSlowAlert by remember { mutableStateOf(false) }
-    var activeJob by remember { mutableStateOf<Job?>(null) }
-
-    BackHandler {
-        activeJob?.cancel()
-        onDismiss()
-    }
-
-    fun executeCommand(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank() || isThinking) return
-        userQuery = trimmed
-        replyText = "Thinking..."
-        isThinking = true
-        networkSlowAlert = FreakySystemActions.checkNetworkQuality(context) != NetworkQuality.GOOD
-
-        val apiKey = preferenceManager.getGeminiApiKey()
-        val backupKey = preferenceManager.getBackupAiKey()
-        val localCmd = FreakyCommandHandler.detectCommand(trimmed)
-
-        activeJob = scope.launch {
-            try {
-                if (localCmd.type != FreakyCommandType.UNKNOWN) {
-                    val outcome = FreakyActionExecutor.execute(
-                        context = context.applicationContext,
-                        command = localCmd,
-                        appManager = appManager,
-                        appMatcher = appMatcher,
-                        apiKey = apiKey,
-                        backupApiKey = backupKey,
-                        onProgress = { replyText = it }
-                    )
-                    val msg = when (outcome) {
-                        is FreakyExecutionOutcome.Completed -> outcome.message
-                        is FreakyExecutionOutcome.NeedsConfirmation -> outcome.message
-                        is FreakyExecutionOutcome.NeedsSelection -> outcome.message
-                    }
-                    replyText = msg
-                    freakySpeaker.speak(msg)
-                } else {
-                    when (
-                        val routed = FreakyGeminiClient.routeCommand(
-                            userInput = trimmed,
-                            apiKey = apiKey,
-                            backupApiKey = backupKey,
-                            memoryBlock = memoryStore.asPromptBlock()
-                        )
-                    ) {
-                        is GeminiRouteResult.Success -> {
-                            val outcome = FreakyActionExecutor.execute(
-                                context = context.applicationContext,
-                                command = routed.command,
-                                appManager = appManager,
-                                appMatcher = appMatcher,
-                                apiKey = apiKey,
-                                backupApiKey = backupKey,
-                                onProgress = { replyText = it }
-                            )
-                            val msg = when (outcome) {
-                                is FreakyExecutionOutcome.Completed -> outcome.message
-                                is FreakyExecutionOutcome.NeedsConfirmation -> outcome.message
-                                is FreakyExecutionOutcome.NeedsSelection -> outcome.message
-                            }
-                            replyText = msg
-                            freakySpeaker.speak(msg)
-                        }
-                        is GeminiRouteResult.Error -> {
-                            replyText = routed.message
-                            freakySpeaker.speak(routed.message)
-                        }
-                    }
-                }
-                if (FreakyGeminiClient.lastNetworkSlow) {
-                    networkSlowAlert = true
-                }
-            } finally {
-                isThinking = false
-                activeJob = null
+    // A VoiceInteractionSession has no ActivityResultRegistry, so permission prompts can only be
+    // shown from the activity host. In the session, hand off to the full app instead.
+    if (LocalActivityResultRegistryOwner.current != null) {
+        val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            controller.onMicPermissionResult(it)
+        }
+        LaunchedEffect(controller.needsMicPermission) {
+            if (controller.needsMicPermission) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    } else {
+        LaunchedEffect(controller.needsMicPermission) {
+            if (controller.needsMicPermission) {
+                controller.onMicPermissionResult(false)
+                onOpenFullApp()
             }
         }
     }
 
-    val recognizer = remember(context) {
-        FreakySpeechRecognizer(
-            context = context.applicationContext,
-            onResult = { spoken ->
-                isListening = false
-                FreakyWakeWordService.setPausedForActiveMic(context, false)
-                executeCommand(spoken)
-            },
-            onStatus = { status ->
-                if (status.contains("Listening", true) || status.contains("Hearing", true) || status.contains("Starting", true)) {
-                    isListening = true
-                } else if (status == "Ready" || status == "Command received") {
-                    isListening = false
-                }
-            },
-            onError = { err ->
-                isListening = false
-                FreakyWakeWordService.setPausedForActiveMic(context, false)
-                if (!isThinking) replyText = err
-            }
-        )
-    }
-
-    DisposableEffect(recognizer, freakySpeaker) {
-        onDispose {
-            isListening = false
-            FreakyWakeWordService.setPausedForActiveMic(context, false)
-            recognizer.destroy()
-            freakySpeaker.shutdown()
+    fun close() {
+        if (leaving) return
+        leaving = true
+        controller.cancelListening()
+        scope.launch {
+            reveal.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+            onDismiss()
         }
     }
 
-    val micPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            isListening = true
-            FreakyWakeWordService.setPausedForActiveMic(context, true)
-            recognizer.startListening("en-IN")
-        } else {
-            replyText = "Microphone permission required."
+    // Step aside (without cancelling the running task) when Freaky acts in another app.
+    LaunchedEffect(controller) {
+        controller.onExternalAction = {
+            controller.cancelListening()
+            onStepAside()
         }
     }
 
-    fun toggleMic() {
-        if (isListening) {
-            recognizer.cancelListening()
-            isListening = false
-            FreakyWakeWordService.setPausedForActiveMic(context, false)
-            return
+    // Each opening starts clean: no leftover conversation from last time.
+    LaunchedEffect(openTick) {
+        if (openTick == 0) return@LaunchedEffect
+        leaving = false
+        if (!controller.isThinking) {
+            controller.newConversation()
+            input = ""
         }
-        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (ok) {
-            isListening = true
-            FreakyWakeWordService.setPausedForActiveMic(context, true)
-            recognizer.startListening("en-IN")
-        } else {
-            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    LaunchedEffect(wakeTick) {
+        reveal.snapTo(0f)
+        launch { reveal.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
         val cmd = wakeCommand?.trim()
         if (!cmd.isNullOrBlank()) {
             onConsumeWake()
-            executeCommand(cmd)
+            controller.submit(cmd)
         } else if (voiceTrigger) {
             onConsumeWake()
-            if (!isListening) toggleMic()
+            delay(180) // let the glow start before the mic opens
+            controller.startListening()
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "edgeGlow")
-    val spin by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(4500, easing = LinearEasing)),
-        label = "spin"
-    )
-    val glowAlpha by transition.animateFloat(
-        initialValue = 0.48f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            tween(950, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glowAlpha"
-    )
-    val voicePulse by transition.animateFloat(
-        initialValue = 0.68f,
-        targetValue = 1.32f,
-        animationSpec = infiniteRepeatable(
-            tween(420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "voicePulse"
-    )
+    LaunchedEffect(visible) {
+        if (!visible) controller.cancelListening()
+    }
+
+    BackHandler {
+        when {
+            controller.pending != null -> controller.cancelPending()
+            controller.isListening -> controller.cancelListening()
+            else -> close()
+        }
+    }
+
+    val level by animateFloatAsState(controller.micLevel, spring(stiffness = Spring.StiffnessLow), label = "lvl")
+    val busy = controller.isThinking
+    val listening = controller.isListening
 
     Box(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {
-                    if (isListening) recognizer.cancelListening()
-                    activeJob?.cancel()
-                    onDismiss()
-                }
-            ),
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { close() },
         contentAlignment = Alignment.BottomCenter
     ) {
-        // Luminous Google-Assistant-style bottom & corner sapphire-cyan edge aura
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val intensity = if (isListening || isThinking) glowAlpha else 0.42f
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color(0xFF1558D6).copy(alpha = 0.14f * intensity),
-                        Color(0xFF238CFF).copy(alpha = 0.42f * intensity),
-                        Color(0xFF8BE5FF).copy(alpha = 0.72f * intensity)
-                    ),
-                    startY = size.height * 0.64f,
-                    endY = size.height
-                )
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF5AD2FF).copy(alpha = 0.48f * intensity),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.98f),
-                    radius = size.width * 0.75f
-                ),
-                center = Offset(size.width * 0.5f, size.height * 0.98f),
-                radius = size.width * 0.75f
-            )
-        }
+        // Dim the app behind, more strongly near the bottom where the card sits.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = reveal.value }
+                .background(Brush.verticalGradient(listOf(Color(0x33000000), Color(0x66000000), Color(0xCC02040C))))
+        )
+
+        EdgeGlow(
+            reveal = reveal.value,
+            energy = when {
+                listening -> 0.65f + level * 0.9f
+                busy -> 0.75f
+                else -> 0.45f
+            },
+            fast = busy
+        )
 
         Column(
-            modifier = Modifier
+            Modifier
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .imePadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-                .widthIn(max = 620.dp)
+                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .widthIn(max = 640.dp)
                 .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                ),
+                .graphicsLayer {
+                    val r = reveal.value
+                    alpha = r
+                    translationY = (1f - r) * 160f
+                    scaleX = 0.94f + 0.06f * r
+                    scaleY = 0.94f + 0.06f * r
+                }
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (userQuery.isNotBlank() || replyText.isNotBlank() || networkSlowAlert) {
+            val lastUser = controller.messages.lastOrNull { it.isUser }
+            val lastReply = controller.messages.lastOrNull()?.takeIf { !it.isUser }
+            val showCard = lastUser != null || lastReply != null || busy || controller.pending != null ||
+                controller.partialTranscript.isNotBlank() || controller.hint.isNotBlank()
+
+            AnimatedVisibility(
+                visible = showCard,
+                enter = fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { it / 3 },
+                exit = fadeOut(tween(150))
+            ) {
                 Column(
-                    modifier = Modifier
+                    Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xF2081832), Color(0xF5030B1A))
-                            )
-                        )
-                        .border(1.dp, Color(0x66BDEBFF), RoundedCornerShape(24.dp))
-                        .padding(16.dp)
+                        .padding(bottom = 10.dp)
+                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xF00B1328), Color(0xF5050913))))
+                        .border(1.dp, Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x14FFFFFF))), RoundedCornerShape(28.dp))
+                        .padding(18.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        VoiceOrb(size = 26.dp, energy = if (listening) 0.5f + level else if (busy) 0.6f else 0.2f, spinning = busy || listening)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            when {
+                                listening -> "Listening"
+                                busy -> "Working"
+                                controller.pending != null -> "Your call"
+                                else -> "Freaky"
+                            },
+                            color = FreakyColors.Ice,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            Modifier.size(32.dp).pressable(onClick = onOpenFullApp).clip(CircleShape).background(FreakyColors.Glass)
+                                .semantics { contentDescription = "Open Freaky" },
+                            contentAlignment = Alignment.Center
+                        ) { FreakyIconView(FreakyIcon.ChevronRight, FreakyColors.TextSecondary, 14.dp, Modifier.graphicsLayer { rotationZ = -90f }) }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.size(32.dp).pressable { close() }.clip(CircleShape).background(FreakyColors.Glass)
+                                .semantics { contentDescription = "Close" },
+                            contentAlignment = Alignment.Center
+                        ) { FreakyIconView(FreakyIcon.Close, FreakyColors.TextSecondary, 14.dp) }
+                    }
+
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 12.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .rotate(if (isListening || isThinking) spin else 0f)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.radialGradient(listOf(Color(0xFF3FA4FF), Color(0xFF0A244D)))
-                                    )
-                                    .border(1.dp, Color(0xFFBDEBFF), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("F", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.width(8.dp))
+                        val heard = controller.partialTranscript.ifBlank { lastUser?.text.orEmpty() }
+                        if (heard.isNotBlank()) {
+                            val shimmer = rememberShimmer()
                             Text(
-                                text = when {
-                                    isListening -> "Listening..."
-                                    isThinking -> "Working..."
-                                    else -> "FREAKY"
-                                },
-                                color = Color(0xFFBDEBFF),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.6.sp
+                                heard,
+                                color = if (listening) FreakyColors.Ice.copy(alpha = shimmer) else FreakyColors.TextSecondary,
+                                fontSize = if (listening) 19.sp else 14.sp,
+                                lineHeight = if (listening) 25.sp else 19.sp,
+                                fontWeight = if (listening) FontWeight.Medium else FontWeight.Normal
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0xFF142E57))
-                                    .border(1.dp, Color(0x55238CFF), RoundedCornerShape(999.dp))
-                                    .clickable { onOpenFullApp() }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text("FULL APP", color = Color(0xFFBDEBFF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        AnimatedContent(
+                            targetState = when {
+                                busy -> "\u0000busy"
+                                lastReply != null && !listening -> lastReply.text
+                                else -> ""
+                            },
+                            transitionSpec = { (fadeIn(tween(260)) + slideInVertically { it / 4 }) togetherWith fadeOut(tween(120)) },
+                            label = "reply"
+                        ) { state ->
+                            when {
+                                state == "\u0000busy" -> Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    ThinkingDots()
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        controller.progress.substringAfter(": ", controller.progress),
+                                        color = FreakyColors.TextSecondary,
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        Modifier.pressable { controller.stop() }.clip(RoundedCornerShape(999.dp))
+                                            .background(FreakyColors.Danger.copy(alpha = 0.16f))
+                                            .border(1.dp, FreakyColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) { Text("Stop", color = Color(0xFFFFB3BC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                }
+                                state.isNotBlank() -> Text(
+                                    state,
+                                    color = if (lastReply?.isError == true) Color(0xFFFFC2C8) else FreakyColors.TextPrimary,
+                                    fontSize = 18.sp,
+                                    lineHeight = 25.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                                else -> Spacer(Modifier.size(0.dp))
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0x33FF5A5A))
-                                    .border(1.dp, Color(0x66FF6B6B), RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        if (isListening) recognizer.cancelListening()
-                                        activeJob?.cancel()
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text("✕", color = Color(0xFFFFB4B4), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
+                        }
+                        if (controller.hint.isNotBlank() && !listening && !busy) {
+                            Text(controller.hint, color = FreakyColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
 
-                    if (networkSlowAlert) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Slow or weak network detected.",
-                            color = Color(0xFFFFD88A),
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    if (userQuery.isNotBlank() || replyText.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 190.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            if (userQuery.isNotBlank()) {
-                                Text(
-                                    text = userQuery,
-                                    color = Color(0xFFBDEBFF).copy(alpha = 0.78f),
-                                    fontSize = 13.sp
-                                )
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            if (replyText.isNotBlank()) {
-                                Text(
-                                    text = replyText,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    lineHeight = 21.sp
-                                )
-                            }
-                        }
-                    }
+                    ChoicePanel(
+                        pending = controller.pending,
+                        listening = listening,
+                        onChoose = { controller.choose(it) },
+                        modifier = Modifier.padding(top = 14.dp)
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
             }
 
-            // Floating bottom input capsule anchored directly above the luminous edge glow
+            // Input capsule
             Row(
-                modifier = Modifier
+                Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xF50B1C38), Color(0xF8040C1D))
-                        )
-                    )
+                    .clip(RoundedCornerShape(30.dp))
+                    .background(Brush.verticalGradient(listOf(Color(0xF00E1A33), Color(0xF6060B18))))
                     .border(
-                        1.4.dp,
-                        Brush.linearGradient(
-                            listOf(Color(0xAA70D9FF), Color(0xAA238CFF), Color(0xAABDEBFF))
-                        ),
-                        RoundedCornerShape(28.dp)
+                        1.2.dp,
+                        Brush.linearGradient(listOf(FreakyColors.Cyan.copy(alpha = 0.7f), FreakyColors.Blue.copy(alpha = 0.6f), FreakyColors.Violet.copy(alpha = 0.7f))),
+                        RoundedCornerShape(30.dp)
                     )
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .rotate(if (isListening || isThinking) spin else 0f)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(listOf(Color(0xFF3FA4FF), Color(0xFF0A244D)))
-                        )
-                        .border(1.dp, Color(0xFFBDEBFF), CircleShape)
-                        .clickable { onOpenFullApp() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("F", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Box(Modifier.pressable(onClick = onOpenFullApp)) {
+                    VoiceOrb(size = 40.dp, energy = if (listening) 0.5f + level else if (busy) 0.6f else 0.25f, spinning = busy || listening)
                 }
-
                 Spacer(Modifier.width(10.dp))
-
                 BasicTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
+                    value = input,
+                    onValueChange = { input = it },
                     modifier = Modifier.weight(1f),
-                    enabled = true,
                     maxLines = 3,
-                    textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-                    cursorBrush = SolidColor(Color(0xFFBDEBFF)),
+                    textStyle = TextStyle(color = FreakyColors.TextPrimary, fontSize = 15.sp),
+                    cursorBrush = SolidColor(FreakyColors.Ice),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (!isThinking && inputText.isNotBlank()) {
-                                val txt = inputText.trim()
-                                inputText = ""
-                                focusManager.clearFocus()
-                                executeCommand(txt)
-                            }
+                    keyboardActions = KeyboardActions(onSend = {
+                        val t = input.trim()
+                        if (t.isNotBlank()) {
+                            input = ""
+                            focusManager.clearFocus()
+                            controller.submit(t)
                         }
-                    ),
+                    }),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (inputText.isEmpty()) {
+                            if (input.isEmpty()) {
                                 Text(
-                                    when {
-                                        isListening -> "Listening... tap mic to stop"
-                                        isThinking -> "Type next command..."
-                                        else -> "Ask Freaky..."
-                                    },
-                                    color = Color(0xFFBDEBFF).copy(alpha = 0.62f),
-                                    fontSize = 14.sp
+                                    if (listening) "Listening…" else "Ask Freaky…",
+                                    color = FreakyColors.Ice.copy(alpha = 0.55f),
+                                    fontSize = 15.sp
                                 )
                             }
                             inner()
                         }
                     }
                 )
-
                 Spacer(Modifier.width(6.dp))
-
-                if (isThinking) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0x44FF5A5A))
-                            .border(1.dp, Color(0x99FF6B6B), RoundedCornerShape(999.dp))
-                            .clickable {
-                                activeJob?.cancel()
-                                activeJob = null
-                                isThinking = false
-                                replyText = "Stopped."
-                            }
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
-                    ) {
-                        Text("STOP", color = Color(0xFFFFB4B4), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                }
-
-                // Voice start/stop toggle button
+                val canSend = input.isNotBlank() && !busy
                 Box(
-                    modifier = Modifier
-                        .size(40.dp)
+                    Modifier
+                        .size(42.dp)
+                        .pressable {
+                            if (canSend) {
+                                val t = input.trim()
+                                input = ""
+                                focusManager.clearFocus()
+                                controller.submit(t)
+                            } else {
+                                focusManager.clearFocus()
+                                controller.toggleListening()
+                            }
+                        }
                         .clip(CircleShape)
                         .background(
-                            if (isListening) Color(0x55FF5A5A) else Color(0xFF142E57)
+                            when {
+                                canSend -> FreakyColors.AccentBrush
+                                listening -> Brush.linearGradient(listOf(Color(0x66FF5A5A), Color(0x44FF5A8A)))
+                                else -> Brush.linearGradient(listOf(FreakyColors.GlassStrong, FreakyColors.Glass))
+                            }
                         )
-                        .border(
-                            1.dp,
-                            if (isListening) Color(0xFFFF8A8A) else Color(0x55BDEBFF),
-                            CircleShape
-                        )
-                        .clickable(enabled = !isThinking) {
-                            focusManager.clearFocus()
-                            toggleMic()
-                        },
+                        .semantics { contentDescription = if (canSend) "Send" else if (listening) "Stop listening" else "Speak" },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isListening) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(9, 16, 11, 15).forEach { h ->
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.5.dp)
-                                        .height((h * voicePulse).coerceAtMost(22f).dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(8, 15, 10, 14).forEach { h ->
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.5.dp)
-                                        .height(h.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFBDEBFF))
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.width(6.dp))
-
-                // Separate Send button
-                val canSend = !isThinking && inputText.isNotBlank()
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (canSend) Color(0xFF238CFF) else Color(0xFF1A2D4A))
-                        .clickable(enabled = canSend) {
-                            val txt = inputText.trim()
-                            inputText = ""
-                            focusManager.clearFocus()
-                            executeCommand(txt)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "↑",
-                        color = if (canSend) Color.White else Color.White.copy(alpha = 0.38f),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (canSend) Text("↑", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    else FreakyIconView(if (listening) FreakyIcon.Close else FreakyIcon.Mic, Color.White, 18.dp)
                 }
             }
         }
+    }
+}
+
+/**
+ * Luminous gradient border around the whole screen. It rises from the bottom edge up the
+ * sides as [reveal] goes 0 -> 1, slowly rotates its colours, and swells with [energy].
+ */
+@Composable
+private fun EdgeGlow(reveal: Float, energy: Float, fast: Boolean) {
+    val t = rememberInfiniteTransition(label = "edge")
+    val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(if (fast) 2600 else 7000, easing = LinearEasing)), label = "edgeSpin")
+    val breathe by t.animateFloat(
+        0.85f, 1.15f,
+        infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), androidx.compose.animation.core.RepeatMode.Reverse),
+        label = "edgeBreathe"
+    )
+    val e by animateFloatAsState(energy, spring(stiffness = Spring.StiffnessLow), label = "edgeEnergy")
+
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    ) {
+        if (reveal <= 0f) return@Canvas
+        val corner = 44.dp.toPx()
+        val colors = listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet, Color(0xFFFF7AD9), FreakyColors.Ice, FreakyColors.Cyan)
+        val strength = (e * breathe).coerceIn(0.2f, 1.8f)
+        val c = Offset(size.width / 2f, size.height / 2f)
+        // Rotate only the gradient (not the border) so the colours travel around the edge.
+        val shader = android.graphics.SweepGradient(c.x, c.y, colors.map { it.toArgb() }.toIntArray(), null).apply {
+            setLocalMatrix(android.graphics.Matrix().apply { setRotate(spin, c.x, c.y) })
+        }
+        val brush = ShaderBrush(shader)
+        listOf(
+            46.dp.toPx() to 0.10f,
+            26.dp.toPx() to 0.20f,
+            12.dp.toPx() to 0.45f,
+            4.dp.toPx() to 0.95f
+        ).forEach { (w, a) ->
+            val inset = w / 2f
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - inset * 2, size.height - inset * 2),
+                cornerRadius = CornerRadius(corner),
+                style = Stroke(width = w * (0.7f + 0.3f * strength)),
+                alpha = (a * strength).coerceIn(0f, 1f)
+            )
+        }
+        // Reveal mask: light climbs from the bottom edge to the top as the overlay opens.
+        val top = size.height * (1f - reveal * 1.15f)
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                ((top / size.height).coerceIn(0f, 1f)) to Color.Transparent,
+                (((top + size.height * 0.25f) / size.height).coerceIn(0f, 1f)) to Color.Black,
+                1f to Color.Black
+            ),
+            blendMode = BlendMode.DstIn
+        )
+        // Bottom bloom.
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(FreakyColors.Blue.copy(alpha = 0.35f * strength * reveal), Color.Transparent),
+                center = Offset(size.width / 2f, size.height * 1.02f),
+                radius = size.width * 0.8f
+            ),
+            radius = size.width * 0.8f,
+            center = Offset(size.width / 2f, size.height * 1.02f)
+        )
+    }
+}
+
+/** A small living orb: a rotating colour gradient that swells with the voice. */
+@Composable
+fun VoiceOrb(size: androidx.compose.ui.unit.Dp, energy: Float, spinning: Boolean) {
+    val t = rememberInfiniteTransition(label = "orb")
+    val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(if (spinning) 1800 else 6000, easing = LinearEasing)), label = "orbSpin")
+    val e by animateFloatAsState(energy.coerceIn(0f, 1.6f), spring(stiffness = Spring.StiffnessMediumLow), label = "orbEnergy")
+    Canvas(Modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val c = center
+        drawCircle(
+            Brush.radialGradient(listOf(FreakyColors.Cyan.copy(alpha = 0.45f * e.coerceAtMost(1f)), Color.Transparent), c, r * 1.0f),
+            radius = r,
+            center = c
+        )
+        rotate(spin, c) {
+            drawCircle(
+                Brush.sweepGradient(listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet, Color(0xFFFF7AD9), FreakyColors.Cyan), c),
+                radius = r * (0.62f + 0.16f * e.coerceAtMost(1.2f)),
+                center = c
+            )
+        }
+        drawCircle(
+            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.85f), Color.White.copy(alpha = 0f)), Offset(c.x - r * 0.18f, c.y - r * 0.2f), r * 0.5f),
+            radius = r * 0.5f,
+            center = Offset(c.x - r * 0.18f, c.y - r * 0.2f)
+        )
     }
 }

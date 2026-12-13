@@ -10,6 +10,11 @@ import android.service.voice.VoiceInteractionSessionService
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
@@ -53,16 +58,26 @@ class FreakyVoiceInteractionSession(context: Context) :
     VoiceInteractionSession(context),
     LifecycleOwner,
     ViewModelStoreOwner,
-    SavedStateRegistryOwner {
+    SavedStateRegistryOwner,
+    OnBackPressedDispatcherOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val store = ViewModelStore()
     private val savedStateController = SavedStateRegistryController.create(this)
 
+    // Compose's BackHandler requires an OnBackPressedDispatcherOwner. A VoiceInteractionSession
+    // is not an Activity, so without this the overlay threw IllegalStateException on every
+    // power-button press and took the whole process (accessibility, wake word) down with it.
+    private val backDispatcher = OnBackPressedDispatcher { hide() }
+
     private val wakeTick = mutableIntStateOf(0)
     private val wakeCommand = mutableStateOf<String?>(null)
     private val voiceTrigger = mutableStateOf(true)
+    private val visible = mutableStateOf(false)
     private var rootContainer: FrameLayout? = null
+
+    override val onBackPressedDispatcher: OnBackPressedDispatcher
+        get() = backDispatcher
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -86,12 +101,14 @@ class FreakyVoiceInteractionSession(context: Context) :
             cur.setViewTreeLifecycleOwner(this)
             cur.setViewTreeViewModelStoreOwner(this)
             cur.setViewTreeSavedStateRegistryOwner(this)
+            cur.setViewTreeOnBackPressedDispatcherOwner(this)
             cur = cur.parent as? View
         }
         window?.window?.decorView?.let { decor ->
             decor.setViewTreeLifecycleOwner(this)
             decor.setViewTreeViewModelStoreOwner(this)
             decor.setViewTreeSavedStateRegistryOwner(this)
+            decor.setViewTreeOnBackPressedDispatcherOwner(this)
         }
     }
 
@@ -115,37 +132,25 @@ class FreakyVoiceInteractionSession(context: Context) :
             setViewTreeLifecycleOwner(this@FreakyVoiceInteractionSession)
             setViewTreeViewModelStoreOwner(this@FreakyVoiceInteractionSession)
             setViewTreeSavedStateRegistryOwner(this@FreakyVoiceInteractionSession)
+            setViewTreeOnBackPressedDispatcherOwner(this@FreakyVoiceInteractionSession)
             setContent {
-                FreakyTheme {
-                    FreakyEdgeGlowAssistantOverlay(
-                        wakeTick = wakeTick.intValue,
-                        wakeCommand = wakeCommand.value,
-                        voiceTrigger = voiceTrigger.value,
-                        onConsumeWake = {
-                            wakeCommand.value = null
-                            voiceTrigger.value = false
-                        },
-                        onOpenFullApp = {
-                            try {
-                                startAssistantActivity(
-                                    Intent(context, MainActivity::class.java).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                    }
-                                )
-                            } catch (_: Exception) {
-                                try {
-                                    context.startActivity(
-                                        Intent(context, MainActivity::class.java).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                        }
-                                    )
-                                } catch (_: Exception) {
-                                }
-                            }
-                            hide()
-                        },
-                        onDismiss = { hide() }
-                    )
+                CompositionLocalProvider(
+                    LocalOnBackPressedDispatcherOwner provides this@FreakyVoiceInteractionSession
+                ) {
+                    FreakyTheme {
+                        FreakyAssistOverlay(
+                            openTick = wakeTick.intValue,
+                            visible = visible.value,
+                            wakeCommand = wakeCommand.value,
+                            voiceTrigger = voiceTrigger.value,
+                            onConsumeWake = {
+                                wakeCommand.value = null
+                                voiceTrigger.value = false
+                            },
+                            onOpenFullApp = { openFullApp() },
+                            onDismiss = { hide() }
+                        )
+                    }
                 }
             }
         }
@@ -174,16 +179,33 @@ class FreakyVoiceInteractionSession(context: Context) :
             wakeCommand.value = null
             voiceTrigger.value = true
         }
+        visible.value = true
         wakeTick.intValue++
     }
 
     override fun onHide() {
+        visible.value = false
         FreakyWakeWordService.setPausedForActiveMic(context, false)
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
         super.onHide()
     }
 
     override fun onBackPressed() {
+        backDispatcher.onBackPressed()
+    }
+
+    private fun openFullApp() {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        try {
+            startAssistantActivity(intent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+            }
+        }
         hide()
     }
 

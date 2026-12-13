@@ -1,0 +1,120 @@
+package com.freaky.assistant
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FreakyChoiceTest {
+
+    private fun call(name: String, number: String) = FreakyChoice(
+        label = name,
+        detail = number,
+        action = FreakyChoiceAction.Run(FreakyCommand(FreakyCommandType.CALL, phoneNumber = number, contactQuery = name, confirmed = true))
+    )
+
+    private val people = FreakyPendingChoice(
+        question = "Who should I call?",
+        isConfirmation = false,
+        choices = listOf(
+            call("Arun Kumar", "+91 98765 43210"),
+            call("Arun College", "+91 91234 56789"),
+            call("Arun Office", "+91 99887 76655"),
+            FreakyChoice("Cancel", action = FreakyChoiceAction.Cancel)
+        )
+    )
+
+    private val confirm = FreakyPendingChoice.confirm(
+        "Send \"hi\" as a reply to Mom?",
+        FreakyCommand(FreakyCommandType.REPLY_NOTIFICATION, target = "Mom", message = "hi")
+    )
+
+    @Test
+    fun resolvesContactByName() {
+        assertEquals("Arun College", FreakyChoiceResolver.resolve("arun college", people)?.label)
+        assertEquals("Arun Office", FreakyChoiceResolver.resolve("the office one", people)?.label)
+        assertEquals("Arun Kumar", FreakyChoiceResolver.resolve("Kumar", people)?.label)
+    }
+
+    @Test
+    fun resolvesContactByOrdinal() {
+        assertEquals("Arun College", FreakyChoiceResolver.resolve("the second one", people)?.label)
+        assertEquals("Arun Kumar", FreakyChoiceResolver.resolve("first", people)?.label)
+        assertEquals("Arun Office", FreakyChoiceResolver.resolve("last one", people)?.label)
+        assertEquals("Arun Office", FreakyChoiceResolver.resolve("number 3", people)?.label)
+    }
+
+    @Test
+    fun ambiguousNameIsNotGuessed() {
+        // "Arun" matches all three equally - Freaky must ask again, not pick one.
+        assertNull(FreakyChoiceResolver.resolve("arun", people))
+    }
+
+    @Test
+    fun cancelWordsCancel() {
+        assertTrue(FreakyChoiceResolver.resolve("cancel", people)?.action is FreakyChoiceAction.Cancel)
+        assertTrue(FreakyChoiceResolver.resolve("no", confirm)?.action is FreakyChoiceAction.Cancel)
+        assertTrue(FreakyChoiceResolver.resolve("venda", confirm)?.action is FreakyChoiceAction.Cancel)
+    }
+
+    @Test
+    fun yesConfirmsAndMarksCommandConfirmed() {
+        val picked = FreakyChoiceResolver.resolve("yes please", confirm)
+        val run = picked?.action as? FreakyChoiceAction.Run
+        assertNotNull(run)
+        assertTrue(run!!.command.confirmed)
+        assertNotNull(FreakyChoiceResolver.resolve("go ahead", confirm))
+        assertNotNull(FreakyChoiceResolver.resolve("haan", confirm))
+    }
+
+    @Test
+    fun safetyAsksBeforeSensitiveActions() {
+        assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.REPLY_NOTIFICATION, target = "Mom", message = "ok")))
+        assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "delete the last photo in gallery")))
+        assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "send hi to Ravi on WhatsApp")))
+        assertNotNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.DEVICE_TOGGLE, target = "airplane_mode", enabled = true)))
+        // Already approved, or harmless:
+        assertNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "send hi", confirmed = true)))
+        assertNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.UI_TASK, message = "open youtube and search lofi")))
+        assertNull(FreakySafety.confirmationFor(FreakyCommand(FreakyCommandType.FLASHLIGHT, enabled = true)))
+    }
+
+    @Test
+    fun detectsWhatsAppSelfChat() {
+        listOf(
+            "open my account in whatsapp",
+            "Hey Freaky, open my chat on WhatsApp",
+            "open whatsapp my account",
+            "my whatsapp chat",
+            "show me my own chat in whatsapp"
+        ).forEach { phrase ->
+            assertEquals(phrase, FreakyCommandType.WHATSAPP_SELF, FreakyCommandHandler.detectCommand(phrase).type)
+        }
+        // Opening the app itself is still a plain app open.
+        assertEquals(FreakyCommandType.OPEN_APP, FreakyCommandHandler.detectCommand("open whatsapp").type)
+    }
+
+    @Test
+    fun detectsCallPhrasings() {
+        listOf(
+            "call arun" to "arun",
+            "call to arun kumar" to "arun kumar",
+            "make a call to amma" to "amma",
+            "arun ku call pannu" to "arun",
+            "call mom now" to "mom"
+        ).forEach { (phrase, who) ->
+            val cmd = FreakyCommandHandler.detectCommand(phrase)
+            assertEquals(phrase, FreakyCommandType.CALL, cmd.type)
+            assertEquals(phrase, who, cmd.contactQuery)
+        }
+    }
+
+    @Test
+    fun extractsAccountSwitchTarget() {
+        assertEquals("sharvan.m", FreakyAutomationAgent.accountSwitchTarget("switch to my other instagram account sharvan.m"))
+        assertEquals("freaky_dev", FreakyAutomationAgent.accountSwitchTarget("open instagram and switch account to @freaky_dev"))
+        assertNull(FreakyAutomationAgent.accountSwitchTarget("switch to my other account"))
+        assertNull(FreakyAutomationAgent.accountSwitchTarget("open instagram and like the first post"))
+    }
+}

@@ -27,6 +27,7 @@ enum class FreakyCommandType {
     MEDIA_COUNT,
     CALL,
     SMS,
+    WHATSAPP_SELF,
     READ_NOTIFICATIONS,
     REPLY_NOTIFICATION,
     WAKE_WORD,
@@ -51,7 +52,9 @@ data class FreakyCommand(
     val operation: String = "",
     val levelPercent: Int = -1,
     val title: String = "",
-    val location: String = ""
+    val location: String = "",
+    /** True once the user has approved this action, so the safety gate does not ask twice. */
+    val confirmed: Boolean = false
 )
 
 object FreakyCommandHandler {
@@ -176,6 +179,9 @@ object FreakyCommandHandler {
         detectLearnedProcedure(cleaned)?.let { return it }
         detectMemorySave(cleaned)?.let { return it }
         detectMemoryRecall(cleaned)?.let { return it }
+
+        // "open my account in whatsapp" -> the user's own "(You)" chat, not the app's home screen.
+        detectWhatsAppSelf(cleaned)?.let { return it }
 
         // Fast direct YouTube app search (handles both "song in youtube" and "open youtube and search ...")
         detectYouTubeSearch(cleaned)?.let { return it }
@@ -595,17 +601,39 @@ object FreakyCommandHandler {
         )
     }
 
+    private fun detectWhatsAppSelf(cleaned: String): FreakyCommand? {
+        val selfWords = """(?:my\s+(?:own\s+)?(?:account|acc|chat|number|profile|self\s*chat)|myself|my\s+self|me\s+chat|own\s+chat|self\s*chat|saved\s+messages)"""
+        val patterns = listOf(
+            Regex("""^(?:open\s+|go\s+to\s+|show\s+(?:me\s+)?)?$selfWords\s+(?:in|on)\s+whats\s*app$"""),
+            Regex("""^(?:open\s+)?whats\s*app\s+$selfWords$"""),
+            Regex("""^(?:open\s+)?my\s+whats\s*app\s+(?:account|acc|chat|self\s*chat)$""")
+        )
+        return if (patterns.any { it.matches(cleaned) }) {
+            FreakyCommand(
+                type = FreakyCommandType.WHATSAPP_SELF,
+                appName = "whatsapp",
+                reply = "Opening your own chat in WhatsApp."
+            )
+        } else {
+            null
+        }
+    }
+
     private fun detectCall(cleaned: String): FreakyCommand? {
-        val numberMatch = Regex("""^(?:call|dial|ring)\s+([+\d][\d\s-]{2,})$""").find(cleaned)
+        val numberMatch = Regex("""^(?:call|dial|ring)\s+(?:to\s+)?([+\d][\d\s-]{2,})$""").find(cleaned)
         if (numberMatch != null) {
             val digits = numberMatch.groupValues[1].replace(Regex("""[\s-]"""), "")
             if (digits.length >= 3) {
                 return FreakyCommand(type = FreakyCommandType.CALL, phoneNumber = digits)
             }
         }
-        val nameMatch = Regex("""^(?:call|dial)\s+([a-z][a-z\s]{1,30})$""").find(cleaned) ?: return null
-        val contact = nameMatch.groupValues[1].trim()
-        if (contact in setOf("me", "it", "this", "that", "back")) return null
+        val nameMatch = Regex(
+            """^(?:(?:make|give|place)\s+a\s+(?:phone\s+)?call\s+to|call|dial|phone)\s+(?:to\s+)?([a-z][a-z\s.]{1,30}?)(?:\s+(?:now|right\s+now|please))?$"""
+        ).find(cleaned)
+            ?: Regex("""^([a-z][a-z\s.]{1,30}?)\s*(?:ku|kku|ukku)\s+call(?:\s+pannu|\s+podu)?$""").find(cleaned)
+            ?: return null
+        val contact = nameMatch.groupValues[1].trim().trimEnd('.')
+        if (contact in setOf("me", "it", "this", "that", "back", "him", "her", "them")) return null
         return FreakyCommand(type = FreakyCommandType.CALL, contactQuery = contact)
     }
 

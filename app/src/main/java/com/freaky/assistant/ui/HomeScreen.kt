@@ -1,0 +1,624 @@
+package com.freaky.assistant.ui
+
+import android.Manifest
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.freaky.assistant.FreakyAssistantController
+import com.freaky.assistant.FreakyChatMessage
+
+private val suggestions = listOf(
+    "Read my new messages",
+    "Which Wi-Fi am I on?",
+    "Open my WhatsApp chat",
+    "Set an alarm for 6 am"
+)
+
+@Composable
+fun FreakyHomeScreen(
+    controller: FreakyAssistantController,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var inputText by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val messages = controller.messages
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        controller.onMicPermissionResult(granted)
+    }
+    LaunchedEffect(controller.needsMicPermission) {
+        if (controller.needsMicPermission) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    BackHandler(enabled = controller.isThinking || controller.pending != null || controller.isListening) {
+        when {
+            controller.pending != null -> controller.cancelPending()
+            else -> controller.stop()
+        }
+    }
+
+    val extraItems = (if (controller.isThinking) 1 else 0) + (if (controller.isListening && controller.partialTranscript.isNotBlank()) 1 else 0)
+    LaunchedEffect(messages.size, controller.isThinking, controller.partialTranscript.isNotBlank()) {
+        val count = messages.size + extraItems
+        if (count > 0) listState.animateScrollToItem(count - 1)
+    }
+
+    fun send() {
+        val text = inputText.trim()
+        if (text.isBlank() || controller.isThinking) return
+        inputText = ""
+        focusManager.clearFocus()
+        controller.submit(text)
+    }
+
+    AuroraBackground(intensity = if (controller.isListening) 1.4f else 1f) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .imePadding()
+                .padding(horizontal = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            HomeHeader(
+                title = controller.conversationTitle,
+                hasChat = messages.isNotEmpty(),
+                onNew = {
+                    inputText = ""
+                    controller.newConversation()
+                },
+                onHistory = onOpenHistory,
+                onSettings = onOpenSettings
+            )
+
+            AnimatedVisibility(
+                visible = controller.networkSlow,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(
+                    Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(FreakyColors.Warning.copy(alpha = 0.12f))
+                        .border(1.dp, FreakyColors.Warning.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FreakyIconView(FreakyIcon.Bolt, FreakyColors.Warning, 14.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Slow network - replies may take a little longer.", color = FreakyColors.Warning, fontSize = 12.sp)
+                }
+            }
+
+            Box(Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = messages.isEmpty() && !controller.isThinking,
+                    transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(180)) },
+                    label = "homeContent"
+                ) { empty ->
+                    if (empty) {
+                        EmptyState(
+                            compact = keyboardOpen,
+                            onSuggestion = { controller.submit(it) }
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 14.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(messages, key = { it.id }) { msg ->
+                                AppearAnimated(Modifier.animateItem()) { MessageBubble(msg) }
+                            }
+                            if (controller.isListening && controller.partialTranscript.isNotBlank()) {
+                                item(key = "live") {
+                                    LiveTranscriptBubble(controller.partialTranscript)
+                                }
+                            }
+                            if (controller.isThinking) {
+                                item(key = "thinking") {
+                                    AppearAnimated {
+                                        ThinkingCard(
+                                            progress = controller.progress,
+                                            steps = controller.stepTrace.toList(),
+                                            onStop = { controller.stop() }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                ChoicePanel(
+                    pending = controller.pending,
+                    listening = controller.isListening,
+                    onChoose = { controller.choose(it) }
+                )
+                AnimatedVisibility(visible = controller.hint.isNotBlank() && !controller.isListening) {
+                    Text(
+                        controller.hint,
+                        color = FreakyColors.TextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    )
+                }
+                FreakyInputBar(
+                    text = inputText,
+                    onTextChange = { inputText = it },
+                    isThinking = controller.isThinking,
+                    isListening = controller.isListening,
+                    micLevel = controller.micLevel,
+                    onSend = ::send,
+                    onMic = {
+                        focusManager.clearFocus()
+                        controller.toggleListening()
+                    }
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeHeader(
+    title: String,
+    hasChat: Boolean,
+    onNew: () -> Unit,
+    onHistory: () -> Unit,
+    onSettings: () -> Unit
+) {
+    Row(
+        Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Freaky",
+                style = TextStyle(
+                    brush = Brush.linearGradient(listOf(FreakyColors.TextPrimary, FreakyColors.Ice, FreakyColors.Violet)),
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp
+                )
+            )
+            AnimatedContent(
+                targetState = if (hasChat) title else "",
+                transitionSpec = { (fadeIn(tween(260)) + slideInVertically { it / 2 }) togetherWith fadeOut(tween(160)) },
+                label = "headerTitle"
+            ) { t ->
+                Text(
+                    t.ifBlank { if (hasChat) "New chat" else "Your Android assistant" },
+                    color = FreakyColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            AnimatedVisibility(
+                visible = hasChat,
+                enter = fadeIn() + scaleIn(spring(dampingRatio = 0.6f)),
+                exit = fadeOut() + scaleOut()
+            ) {
+                GlassIconButton(FreakyIcon.NewChat, "New chat", onClick = onNew)
+            }
+            GlassIconButton(FreakyIcon.History, "Chat history", onClick = onHistory)
+            GlassIconButton(FreakyIcon.Settings, "Settings", onClick = onSettings)
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(compact: Boolean, onSuggestion: (String) -> Unit) {
+    val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AnimatedVisibility(
+            visibleState = appear,
+            enter = fadeIn(tween(500)) + slideInVertically(tween(600, easing = FastOutSlowInEasing)) { it / 3 }
+        ) {
+            Text(
+                if (compact) "How can I help you today?" else "How can I help\nyou today?",
+                style = TextStyle(
+                    brush = Brush.linearGradient(listOf(FreakyColors.TextPrimary, FreakyColors.Ice)),
+                    fontSize = if (compact) 24.sp else 34.sp,
+                    lineHeight = if (compact) 30.sp else 42.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-1).sp,
+                    textAlign = TextAlign.Center
+                )
+            )
+        }
+        AnimatedVisibility(visible = !compact, enter = fadeIn(tween(400, delayMillis = 250)), exit = fadeOut(tween(120))) {
+            Column(Modifier.padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                suggestions.chunked(2).forEachIndexed { row, pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                        pair.forEachIndexed { col, s ->
+                            val chipState = remember { MutableTransitionState(false).apply { targetState = true } }
+                            AnimatedVisibility(
+                                visibleState = chipState,
+                                enter = fadeIn(tween(350, delayMillis = 300 + (row * 2 + col) * 70)) +
+                                    slideInVertically(tween(450, delayMillis = 300 + (row * 2 + col) * 70)) { it }
+                            ) {
+                                Box(
+                                    Modifier
+                                        .pressable { onSuggestion(s) }
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(FreakyColors.Glass)
+                                        .border(1.dp, FreakyColors.Stroke, RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                                ) {
+                                    Text(s, color = FreakyColors.TextSecondary, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Fades and lifts content in the first time it is shown. */
+@Composable
+fun AppearAnimated(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val state = remember { MutableTransitionState(false).apply { targetState = true } }
+    AnimatedVisibility(
+        visibleState = state,
+        modifier = modifier,
+        enter = fadeIn(tween(260)) + slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { it / 4 }
+    ) { content() }
+}
+
+@Composable
+fun MessageBubble(message: FreakyChatMessage) {
+    if (message.isUser) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Box(
+                Modifier
+                    .widthIn(max = 300.dp)
+                    .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+                    .background(FreakyColors.UserBubble)
+                    .padding(horizontal = 16.dp, vertical = 11.dp)
+            ) {
+                Text(message.text, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            AssistantMark(Modifier.padding(top = 2.dp))
+            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp))
+                    .background(if (message.isError) FreakyColors.Danger.copy(alpha = 0.10f) else FreakyColors.Glass)
+                    .border(
+                        1.dp,
+                        if (message.isError) FreakyColors.Danger.copy(alpha = 0.35f) else FreakyColors.Stroke,
+                        RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)
+                    )
+                    .padding(horizontal = 15.dp, vertical = 11.dp)
+            ) {
+                Text(
+                    message.text,
+                    color = if (message.isError) Color(0xFFFFC2C8) else FreakyColors.TextPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AssistantMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 28.dp, spinning: Boolean = false) {
+    val t = rememberInfiniteTransition(label = "mark")
+    val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(2600)), label = "markSpin")
+    Box(
+        modifier
+            .size(size)
+            .graphicsLayer { if (spinning) rotationZ = angle }
+            .clip(CircleShape)
+            .background(Brush.sweepGradient(listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet, FreakyColors.Cyan))),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.size(size - 4.dp).clip(CircleShape).background(FreakyColors.NightRaised), contentAlignment = Alignment.Center) {
+            FreakyIconView(FreakyIcon.Sparkle, FreakyColors.Ice, size * 0.5f)
+        }
+    }
+}
+
+@Composable
+private fun LiveTranscriptBubble(text: String) {
+    val shimmer = rememberShimmer()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Box(
+            Modifier
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+                .border(1.dp, FreakyColors.Blue.copy(alpha = 0.5f), RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+                .background(FreakyColors.Blue.copy(alpha = 0.12f))
+                .padding(horizontal = 16.dp, vertical = 11.dp)
+        ) {
+            Text(text, color = FreakyColors.Ice.copy(alpha = shimmer), fontSize = 15.sp, lineHeight = 21.sp)
+        }
+    }
+}
+
+@Composable
+private fun ThinkingCard(progress: String, steps: List<String>, onStop: () -> Unit) {
+    val shimmer = rememberShimmer()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        AssistantMark(Modifier.padding(top = 2.dp), spinning = true)
+        Spacer(Modifier.width(10.dp))
+        Column(
+            Modifier
+                .weight(1f)
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                .clip(RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp))
+                .background(FreakyColors.Glass)
+                .border(1.dp, FreakyColors.Stroke, RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp))
+                .padding(horizontal = 15.dp, vertical = 12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ThinkingDots()
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    progress.substringAfter(": ", progress),
+                    color = FreakyColors.TextSecondary.copy(alpha = shimmer),
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .pressable(onClick = onStop)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(FreakyColors.Danger.copy(alpha = 0.16f))
+                        .border(1.dp, FreakyColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .semantics { contentDescription = "Stop" }
+                ) {
+                    Text("Stop", color = Color(0xFFFFB3BC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (steps.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                steps.takeLast(5).forEachIndexed { i, step ->
+                    val last = i == steps.takeLast(5).lastIndex
+                    Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (last) FreakyColors.Cyan else FreakyColors.TextTertiary)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            step.substringAfter(": ", step),
+                            color = if (last) FreakyColors.TextPrimary else FreakyColors.TextTertiary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The bottom input capsule. Its look is unchanged from before (the user likes it); only the
+ * mic now reacts to the real voice level.
+ */
+@Composable
+fun FreakyInputBar(
+    text: String,
+    onTextChange: (String) -> Unit,
+    isThinking: Boolean,
+    isListening: Boolean,
+    micLevel: Float,
+    onSend: () -> Unit,
+    onMic: () -> Unit
+) {
+    val t = rememberInfiniteTransition(label = "inputBar")
+    val idlePulse by t.animateFloat(0.94f, 1.06f, infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "idle")
+    val wave by t.animateFloat(0.65f, 1.38f, infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wave")
+    val ice = FreakyColors.Ice
+    val blue = Color(0xFF238CFF)
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 66.dp, max = 166.dp)
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+            .clip(RoundedCornerShape(30.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.09f), Color(0xFF278BFF).copy(alpha = 0.19f), Color.White.copy(alpha = 0.07f))
+                )
+            )
+            .border(
+                1.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.42f), blue.copy(alpha = 0.35f), ice.copy(alpha = 0.15f))),
+                RoundedCornerShape(30.dp)
+            )
+            .padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Box(Modifier.weight(1f).heightIn(min = 46.dp), contentAlignment = Alignment.CenterStart) {
+            BasicTextField(
+                value = text,
+                onValueChange = onTextChange,
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 5,
+                textStyle = TextStyle(color = FreakyColors.TextPrimary, fontSize = 15.sp, lineHeight = 21.sp),
+                cursorBrush = SolidColor(ice),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (!isThinking) onSend() }),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (text.isEmpty()) {
+                            Text(
+                                when {
+                                    isListening -> "Listening…"
+                                    isThinking -> "Type next command..."
+                                    else -> "Ask Freaky..."
+                                },
+                                color = ice.copy(alpha = 0.55f),
+                                fontSize = 15.sp,
+                                maxLines = 1
+                            )
+                        }
+                        inner()
+                    }
+                }
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(if (isListening) Color(0x55FF5A5A) else Color.White.copy(alpha = 0.07f))
+                .border(1.dp, if (isListening) Color(0xFFFF8A8A) else Color.Transparent, CircleShape)
+                .semantics { contentDescription = if (isListening) "Stop voice input" else "Speak command" }
+                .clickable(enabled = !isThinking || isListening, onClick = onMic),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp), verticalAlignment = Alignment.CenterVertically) {
+                val heights = if (isListening) listOf(10, 20, 14, 24, 12) else listOf(9, 16, 22, 14, 10)
+                heights.forEachIndexed { idx, h ->
+                    val factor = if (isListening) {
+                        val base = if (idx % 2 == 1) (2.05f - wave) else wave
+                        base * (0.75f + micLevel * 0.9f)
+                    } else {
+                        idlePulse
+                    }
+                    Box(
+                        Modifier
+                            .width(2.8.dp)
+                            .height((h * factor).coerceIn(5f, 28f).dp)
+                            .clip(CircleShape)
+                            .background(if (isListening) Color.White else ice)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        val canSend = !isThinking && text.isNotBlank()
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(if (canSend) blue else Color(0xFF162C4E))
+                .border(1.dp, if (canSend) ice.copy(alpha = 0.55f) else ice.copy(alpha = 0.14f), CircleShape)
+                .semantics { contentDescription = "Send command" }
+                .clickable(enabled = canSend, onClick = onSend),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("↑", color = if (canSend) Color.White else ice.copy(alpha = 0.35f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}

@@ -81,6 +81,15 @@ object FreakySystemActions {
     }
 
     fun isDefaultAssistant(context: Context): Boolean {
+        // The secure setting names the real assistant component. Some OEM builds answered
+        // isRoleHeld()=true for Freaky while another app was the assistant, so trust it first.
+        try {
+            val component = Settings.Secure.getString(context.contentResolver, "voice_interaction_service")
+                ?.takeIf { it.isNotBlank() }
+                ?: Settings.Secure.getString(context.contentResolver, "assistant")?.takeIf { it.isNotBlank() }
+            if (component != null) return component.substringBefore('/') == context.packageName
+        } catch (_: Exception) {
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roleManager = context.getSystemService(RoleManager::class.java)
             if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
@@ -247,6 +256,92 @@ object FreakySystemActions {
             SystemActionOutcome(true, if (enabled) "Flashlight turned on." else "Flashlight turned off.")
         } catch (_: Exception) {
             SystemActionOutcome(false, "I couldn't change the flashlight right now.")
+        }
+    }
+
+    /**
+     * Every contact whose name matches [query], best match first, de-duplicated by number.
+     * Ranking: exact name, then name starting with the query, then a word starting with it,
+     * then any substring match.
+     */
+    fun findContacts(context: Context, query: String, limit: Int = 8): List<ResolvedContact> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank() || !hasPermission(context, Manifest.permission.READ_CONTACTS)) return emptyList()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        val found = linkedMapOf<String, Pair<Int, ResolvedContact>>()
+        return try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$trimmed%"),
+                null
+            )?.use { cursor ->
+                val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameCol)?.trim().orEmpty()
+                    val number = cursor.getString(numCol)?.trim().orEmpty()
+                    if (name.isBlank() || number.isBlank()) continue
+                    val digits = number.filter { it.isDigit() }.takeLast(10)
+                    if (digits.isBlank()) continue
+                    val nameLower = name.lowercase(Locale.ROOT)
+                    val rank = when {
+                        nameLower == lower -> 0
+                        nameLower.startsWith(lower) -> 1
+                        nameLower.split(' ', '.', '-').any { it.startsWith(lower) } -> 2
+                        else -> 3
+                    }
+                    val key = "${nameLower}|$digits"
+                    if (key !in found) found[key] = rank to ResolvedContact(name, number)
+                }
+            }
+            found.values.sortedWith(compareBy({ it.first }, { it.second.displayName.length }))
+                .map { it.second }
+                .take(limit)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    const val WHATSAPP_SELF_CHAT_GOAL =
+        "Open the user's OWN WhatsApp chat (the chat with themselves). In WhatsApp tap the search bar " +
+            "and type \"You\"; open the chat whose name ends with \"(You)\" or is labelled \"Message yourself\". " +
+            "Return done the moment that chat is open. Do not type or send anything."
+
+    /**
+     * Opens the WhatsApp chat with the user's own number - the "(You)" / "Message yourself" chat -
+     * via wa.me, when Freaky knows that number from memory ("my number is ..."). Returns
+     * success=false when the number is unknown so the caller can fall back to UI automation.
+     */
+    fun openWhatsAppSelfChat(context: Context): SystemActionOutcome {
+        val store = FreakyMemoryStore(context)
+        val raw = listOf("phone number", "number", "mobile number", "mobile", "phone", "whatsapp number", "my number")
+            .firstNotNullOfOrNull { key -> store.recall(key)?.takeIf { v -> v.count { it.isDigit() } >= 10 } }
+            ?: return SystemActionOutcome(false, "Own number unknown.")
+        var digits = raw.filter { it.isDigit() }
+        if (digits.length == 10) digits = "91$digits"
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { pkgName ->
+            try {
+                context.packageManager.getPackageInfo(pkgName, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } ?: return SystemActionOutcome(false, "WhatsApp is not installed.")
+        return try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            SystemActionOutcome(true, "Opened your own chat in WhatsApp.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "Couldn't open WhatsApp directly.")
         }
     }
 

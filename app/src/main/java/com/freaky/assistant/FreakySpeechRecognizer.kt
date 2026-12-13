@@ -12,7 +12,11 @@ class FreakySpeechRecognizer(
     private val context: Context,
     private val onResult: (String) -> Unit,
     private val onStatus: (String) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    /** Mic loudness 0..1, for voice-reactive animation. */
+    private val onLevel: (Float) -> Unit = {},
+    /** Words recognised so far, shown live while the user is still talking. */
+    private val onPartial: (String) -> Unit = {}
 ) {
 
     private var recognizer: SpeechRecognizer? = null
@@ -42,7 +46,10 @@ class FreakySpeechRecognizer(
                         onStatus("Hearing your voice...")
                     }
 
-                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        // SpeechRecognizer reports roughly -2..10 dB.
+                        onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
+                    }
 
                     override fun onBufferReceived(buffer: ByteArray?) {}
 
@@ -121,7 +128,11 @@ class FreakySpeechRecognizer(
                     override fun onPartialResults(
                         partialResults: Bundle?
                     ) {
-                        // Wait for final results before executing commands.
+                        // Show the words live; execution still waits for the final result.
+                        partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull { it.isNotBlank() }
+                            ?.let { onPartial(it.trim()) }
                     }
 
                     override fun onEvent(

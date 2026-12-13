@@ -47,6 +47,8 @@ object FreakyAutomationAgent {
         var pendingTypedText: String? = null
         var lastActionSignature = ""
         var repeatedActionCount = 0
+        val targetAccount = accountSwitchTarget(goal)
+        var switchTapped = false
 
         fun publishProgress(stepTag: String, detail: String) {
             onProgress("$stepTag: $detail")
@@ -71,6 +73,11 @@ object FreakyAutomationAgent {
 
                 val stepTag = "Step $stepIndex"
                 val snapshot = service.captureScreenState()
+                targetAccount?.let { account ->
+                    if (switchTapped && isAccountActive(snapshot.summary, account)) {
+                        return SystemActionOutcome(true, "Switched to $account. Stopped here.")
+                    }
+                }
                 val screenshot = service.captureScreenshotBase64()
                 val screenLabel = snapshot.packageName.substringAfterLast('.').ifBlank { "screen" }
                 publishProgress(
@@ -98,6 +105,11 @@ object FreakyAutomationAgent {
 
                 if (decision.reason.isNotBlank()) {
                     publishProgress(stepTag, decision.reason)
+                }
+
+                // Stop the moment the goal is reached instead of wandering on.
+                if (decision.goalMet && decision.action != "fail") {
+                    return SystemActionOutcome(true, decision.reason.ifBlank { "Done." })
                 }
 
                 val actionSig = "${decision.action}|${decision.nodeIndex}|${decision.x}|${decision.y}|${decision.text}|${decision.appName}|${decision.direction}"
@@ -154,6 +166,9 @@ object FreakyAutomationAgent {
                         if (looksLikeSend && pendingTypedText == null && sentTexts.isNotEmpty()) {
                             return SystemActionOutcome(true, "Message already sent.")
                         }
+                        if (targetAccount != null && label.contains(targetAccount, ignoreCase = true)) {
+                            switchTapped = true
+                        }
                         val ok = when {
                             element != null -> service.clickNode(element)
                             decision.x in 0..1000 && decision.y in 0..1000 ->
@@ -173,6 +188,9 @@ object FreakyAutomationAgent {
                         delay(420L)
                     }
                     "tap_xy" -> {
+                        if (targetAccount != null && decision.reason.contains(targetAccount, ignoreCase = true)) {
+                            switchTapped = true
+                        }
                         val looksLikeSend = decision.reason.contains("send", ignoreCase = true) ||
                             (pendingTypedText != null && decision.x >= 800)
                         if (looksLikeSend && pendingTypedText == null && sentTexts.isNotEmpty()) {
@@ -251,6 +269,33 @@ object FreakyAutomationAgent {
         } finally {
             service.hideStatusOverlay()
         }
+    }
+
+    /**
+     * "switch to my other account sharvan.m" -> "sharvan.m". Only explicit usernames/names are
+     * extracted; a vague "switch to my other account" relies on the planner's goalMet check.
+     */
+    internal fun accountSwitchTarget(goal: String): String? {
+        val g = goal.lowercase()
+        if (!Regex("""\b(switch|change|move)\b""").containsMatchIn(g) ||
+            !Regex("""\b(account|acc|profile|id)\b""").containsMatchIn(g)
+        ) return null
+        val m = Regex("""@([a-z0-9._]{2,30})""").find(g)
+            ?: Regex("""\b(?:account|acc|profile|id)\s+(?:named\s+|called\s+)?([a-z0-9._]{3,30})\b""").find(g)
+            ?: Regex("""\bto\s+([a-z0-9._]{3,30})(?:'s)?\s+(?:account|acc|profile|id)\b""").find(g)
+            ?: return null
+        val name = m.groupValues[1].trim('.')
+        val stop = setOf("my", "the", "other", "another", "second", "different", "in", "on", "and", "then", "instagram", "insta", "youtube", "gmail")
+        return name.takeIf { it.isNotBlank() && it !in stop }
+    }
+
+    /** After tapping the target account, the app's home/profile shows that name and no switcher list. */
+    private fun isAccountActive(screenSummary: String, account: String): Boolean {
+        val lower = screenSummary.lowercase()
+        if (!lower.contains(account.lowercase())) return false
+        val stillInSwitcher = listOf("add account", "switch accounts", "add instagram account", "accounts center")
+            .any { lower.contains(it) }
+        return !stillInSwitcher
     }
 
     /**
