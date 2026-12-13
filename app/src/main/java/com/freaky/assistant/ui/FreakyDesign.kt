@@ -195,7 +195,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 // Icons: drawn with Canvas so they stay crisp and match the stroke weight of the rest of the UI.
 // ---------------------------------------------------------------------------------------------
 
-enum class FreakyIcon { NewChat, History, Settings, Back, Close, Trash, ChevronRight, Search, Check, Mic, Key, Shield, Apps, Sparkle, Bell, Phone, Bolt }
+enum class FreakyIcon { NewChat, History, Settings, Back, Close, Trash, ChevronRight, Search, Check, Mic, Key, Shield, Apps, Logo, Music, Send, Bell, Phone, Bolt }
 
 @Composable
 fun FreakyIconView(icon: FreakyIcon, tint: Color, size: Dp = 20.dp, modifier: Modifier = Modifier) {
@@ -295,16 +295,38 @@ fun DrawScope.drawFreakyIcon(icon: FreakyIcon, tint: Color) {
                 drawRoundRect(tint, topLeft = p(x, y), size = Size(0.26f * s, 0.26f * s), cornerRadius = CornerRadius(0.07f * s), style = stroke)
             }
         }
-        FreakyIcon.Sparkle -> {
-            val star = Path().apply {
-                moveTo(0.5f * s, 0.10f * s)
-                quadraticTo(0.56f * s, 0.44f * s, 0.90f * s, 0.5f * s)
-                quadraticTo(0.56f * s, 0.56f * s, 0.5f * s, 0.90f * s)
-                quadraticTo(0.44f * s, 0.56f * s, 0.10f * s, 0.5f * s)
-                quadraticTo(0.44f * s, 0.44f * s, 0.5f * s, 0.10f * s)
+        FreakyIcon.Logo -> {
+            // Freaky's own mark: the geometric F from the launcher icon (not a star/sparkle).
+            val f = Path().apply {
+                moveTo(0.27f * s, 0.21f * s)
+                quadraticTo(0.27f * s, 0.17f * s, 0.31f * s, 0.17f * s)
+                lineTo(0.73f * s, 0.17f * s)
+                quadraticTo(0.77f * s, 0.17f * s, 0.77f * s, 0.21f * s)
+                lineTo(0.77f * s, 0.26f * s)
+                quadraticTo(0.77f * s, 0.30f * s, 0.73f * s, 0.30f * s)
+                lineTo(0.41f * s, 0.30f * s)
+                lineTo(0.41f * s, 0.45f * s)
+                lineTo(0.63f * s, 0.45f * s)
+                quadraticTo(0.67f * s, 0.45f * s, 0.67f * s, 0.49f * s)
+                lineTo(0.67f * s, 0.53f * s)
+                quadraticTo(0.67f * s, 0.57f * s, 0.63f * s, 0.57f * s)
+                lineTo(0.41f * s, 0.57f * s)
+                lineTo(0.41f * s, 0.79f * s)
+                quadraticTo(0.41f * s, 0.83f * s, 0.37f * s, 0.83f * s)
+                lineTo(0.31f * s, 0.83f * s)
+                quadraticTo(0.27f * s, 0.83f * s, 0.27f * s, 0.79f * s)
                 close()
             }
-            drawPath(star, tint)
+            drawPath(f, tint)
+        }
+        FreakyIcon.Music -> {
+            line(0.40f, 0.70f, 0.40f, 0.20f); line(0.40f, 0.20f, 0.78f, 0.14f); line(0.78f, 0.14f, 0.78f, 0.62f)
+            drawCircle(tint, radius = 0.11f * s, center = p(0.30f, 0.72f))
+            drawCircle(tint, radius = 0.11f * s, center = p(0.68f, 0.64f))
+        }
+        FreakyIcon.Send -> {
+            line(0.5f, 0.80f, 0.5f, 0.22f)
+            line(0.26f, 0.44f, 0.5f, 0.20f); line(0.5f, 0.20f, 0.74f, 0.44f)
         }
         FreakyIcon.Bell -> {
             val bell = Path().apply {
@@ -420,7 +442,7 @@ fun ChoicePanel(
         val p = pending ?: return@AnimatedVisibility
         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)) {
-                FreakyIconView(if (listening) FreakyIcon.Mic else FreakyIcon.Sparkle, FreakyColors.Cyan, 14.dp)
+                FreakyIconView(if (listening) FreakyIcon.Mic else FreakyIcon.Logo, FreakyColors.Cyan, 14.dp)
                 Spacer(Modifier.width(6.dp))
                 Text(
                     if (listening) "Listening for your answer…" else if (p.isConfirmation) "Say yes or no, or tap" else "Say a name or number, or tap",

@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -421,7 +422,7 @@ fun AssistantMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.
         contentAlignment = Alignment.Center
     ) {
         Box(Modifier.size(size - 4.dp).clip(CircleShape).background(FreakyColors.NightRaised), contentAlignment = Alignment.Center) {
-            FreakyIconView(FreakyIcon.Sparkle, FreakyColors.Ice, size * 0.5f)
+            FreakyIconView(FreakyIcon.Logo, FreakyColors.Ice, size * 0.62f)
         }
     }
 }
@@ -607,18 +608,48 @@ fun FreakyInputBar(
             }
         }
         Spacer(Modifier.width(6.dp))
-        val canSend = !isThinking && text.isNotBlank()
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(if (canSend) blue else Color(0xFF162C4E))
-                .border(1.dp, if (canSend) ice.copy(alpha = 0.55f) else ice.copy(alpha = 0.14f), CircleShape)
-                .semantics { contentDescription = "Send command" }
-                .clickable(enabled = canSend, onClick = onSend),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("↑", color = if (canSend) Color.White else ice.copy(alpha = 0.35f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        }
+        SendButton(enabled = !isThinking && text.isNotBlank(), onClick = onSend)
+    }
+}
+
+/** Gradient send button that springs to life once there is something to send. */
+@Composable
+fun SendButton(enabled: Boolean, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 44.dp) {
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if (enabled) 1f else 0.9f,
+        spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+        label = "sendScale"
+    )
+    val glow by androidx.compose.animation.core.animateFloatAsState(if (enabled) 1f else 0f, tween(260), label = "sendGlow")
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .drawBehind {
+                if (glow > 0f) {
+                    drawCircle(
+                        Brush.radialGradient(
+                            listOf(FreakyColors.Violet.copy(alpha = 0.55f * glow), Color.Transparent),
+                            radius = this.size.minDimension * 0.85f
+                        ),
+                        radius = this.size.minDimension * 0.85f
+                    )
+                }
+            }
+            .clip(CircleShape)
+            .background(
+                if (enabled) Brush.linearGradient(listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet))
+                else Brush.linearGradient(listOf(Color(0x1FFFFFFF), Color(0x0FFFFFFF)))
+            )
+            .border(1.dp, if (enabled) Color.White.copy(alpha = 0.35f) else FreakyColors.Stroke, CircleShape)
+            .semantics { contentDescription = "Send" }
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        FreakyIconView(
+            FreakyIcon.Send,
+            if (enabled) Color.White else FreakyColors.TextTertiary,
+            size * 0.46f
+        )
     }
 }

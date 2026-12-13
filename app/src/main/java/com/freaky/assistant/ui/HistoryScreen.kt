@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -124,6 +125,7 @@ fun FreakyHistoryScreen(
                     }
                 } else {
                     LazyColumn(
+                        modifier = Modifier.fillMaxSize().clipToBounds(),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -180,7 +182,7 @@ private fun ConversationCard(
                 else Brush.linearGradient(listOf(Color(0x14FFFFFF), Color(0x08FFFFFF)))
             )
             .border(1.dp, if (isCurrent) FreakyColors.Blue.copy(alpha = 0.5f) else FreakyColors.Stroke, shape)
-            .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp)
+            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -226,6 +228,7 @@ private fun ConversationCard(
                     fontSize = 11.sp
                 )
             }
+            Spacer(Modifier.width(14.dp))
             AnimatedVisibility(visible = !confirmingDelete) {
                 GlassIconButton(FreakyIcon.Trash, "Delete chat", size = 36.dp, tint = FreakyColors.TextSecondary, onClick = onAskDelete)
             }
@@ -264,7 +267,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
     Row(
         modifier
             .clip(shape)
-            .background(FreakyColors.Glass)
+            .background(Color(0xFF111827))
             .border(1.dp, FreakyColors.Stroke, shape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically

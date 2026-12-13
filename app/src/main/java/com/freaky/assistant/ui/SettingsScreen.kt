@@ -64,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -101,7 +102,7 @@ private data class AppCategory(val key: String, val label: String, val icon: Fre
 private val appCategories = listOf(
     AppCategory("gallery", "Gallery", FreakyIcon.Apps),
     AppCategory("browser", "Browser", FreakyIcon.Search),
-    AppCategory("music", "Music", FreakyIcon.Sparkle),
+    AppCategory("music", "Music", FreakyIcon.Music),
     AppCategory("messaging", "Messaging", FreakyIcon.Bell),
     AppCategory("video", "Video", FreakyIcon.Bolt),
     AppCategory("camera", "Camera", FreakyIcon.Apps),
@@ -217,6 +218,7 @@ fun FreakySettingsScreen(
                             .weight(1f)
                             .widthIn(max = 760.dp)
                             .fillMaxWidth()
+                            .clipToBounds()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 18.dp)
                     ) {
@@ -251,7 +253,7 @@ fun FreakySettingsScreen(
                             SettingsGroup {
                                 if (showAssistant) {
                                     SettingsRow(
-                                        icon = FreakyIcon.Sparkle,
+                                        icon = FreakyIcon.Logo,
                                         title = "Default assistant",
                                         subtitle = if (assistant) "Long-press power opens Freaky" else "Use Freaky for the power button",
                                         trailing = { StatusOrAction(assistant, "Set up") { if (!FreakySystemActions.openDefaultAssistantSettings(context)) feedback = "Couldn't open assistant settings on this phone." } }
@@ -392,7 +394,7 @@ fun FreakySettingsScreen(
 
                         if (query.isBlank()) {
                             Text(
-                                "Freaky 1.0 · Your Android assistant",
+                                "Freaky v${com.freaky.assistant.BuildConfig.VERSION_NAME} · Your Android assistant",
                                 color = FreakyColors.TextTertiary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
@@ -759,8 +761,9 @@ private fun AppPickerPage(
         }
         Spacer(Modifier.height(14.dp))
         SearchField(query, { query = it }, "Search apps", Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 18.dp))
+        Spacer(Modifier.height(6.dp))
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().clipToBounds(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

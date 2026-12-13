@@ -72,7 +72,8 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -261,8 +262,7 @@ fun FreakyAssistOverlay(
     BackHandler {
         when {
             controller.pending != null -> controller.cancelPending()
-            controller.isListening -> controller.cancelListening()
-            else -> close()
+            else -> close() // also stops listening, like Siri closing on Back
         }
     }
 
@@ -299,7 +299,7 @@ fun FreakyAssistOverlay(
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 22.dp)
                 .widthIn(max = 640.dp)
                 .fillMaxWidth()
                 .graphicsLayer {
@@ -507,7 +507,7 @@ fun FreakyAssistOverlay(
                         .semantics { contentDescription = if (canSend) "Send" else if (listening) "Stop listening" else "Speak" },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (canSend) Text("↑", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    if (canSend) FreakyIconView(FreakyIcon.Send, Color.White, 19.dp)
                     else FreakyIconView(if (listening) FreakyIcon.Close else FreakyIcon.Mic, Color.White, 18.dp)
                 }
             }
@@ -544,22 +544,27 @@ private fun EdgeGlow(reveal: Float, energy: Float, fast: Boolean) {
         val shader = android.graphics.SweepGradient(c.x, c.y, colors.map { it.toArgb() }.toIntArray(), null).apply {
             setLocalMatrix(android.graphics.Matrix().apply { setRotate(spin, c.x, c.y) })
         }
-        val brush = ShaderBrush(shader)
-        listOf(
-            46.dp.toPx() to 0.10f,
-            26.dp.toPx() to 0.20f,
-            12.dp.toPx() to 0.45f,
-            4.dp.toPx() to 0.95f
-        ).forEach { (w, a) ->
-            val inset = w / 2f
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - inset * 2, size.height - inset * 2),
-                cornerRadius = CornerRadius(corner),
-                style = Stroke(width = w * (0.7f + 0.3f * strength)),
-                alpha = (a * strength).coerceIn(0f, 1f)
-            )
+        // One soft blurred halo plus one crisp line. Stacked translucent bands left visible
+        // inner outlines running behind the card and the voice bar.
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            val halo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                this.shader = shader
+                strokeWidth = 14.dp.toPx() * (0.8f + 0.4f * strength)
+                alpha = (110 * strength).toInt().coerceIn(0, 255)
+                maskFilter = android.graphics.BlurMaskFilter(22.dp.toPx(), android.graphics.BlurMaskFilter.Blur.NORMAL)
+            }
+            val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                this.shader = shader
+                strokeWidth = 3.dp.toPx()
+                alpha = (235 * strength.coerceAtMost(1f)).toInt().coerceIn(0, 255)
+            }
+            val inset = 1.5.dp.toPx()
+            val rect = android.graphics.RectF(inset, inset, size.width - inset, size.height - inset)
+            native.drawRoundRect(rect, corner, corner, halo)
+            native.drawRoundRect(rect, corner, corner, line)
         }
         // Reveal mask: light climbs from the bottom edge to the top as the overlay opens.
         val top = size.height * (1f - reveal * 1.15f)
