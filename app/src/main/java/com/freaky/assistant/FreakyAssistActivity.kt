@@ -434,7 +434,7 @@ fun FreakyEdgeGlowAssistantOverlay(
                                     .border(1.dp, Color(0xFFBDEBFF), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("T", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("F", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -548,7 +548,7 @@ fun FreakyEdgeGlowAssistantOverlay(
                         .clickable { onOpenFullApp() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("T", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("F", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Spacer(Modifier.width(10.dp))

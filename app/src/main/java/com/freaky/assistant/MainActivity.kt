@@ -1080,7 +1080,7 @@ fun FreakyHome(
                 )
 
                 Text(
-                    "T",
+                    "F",
                     color = White,
                     fontSize = (58f * orbLetterScale).sp,
                     fontWeight = FontWeight.ExtraLight
@@ -1479,7 +1479,7 @@ private fun FreakyChatBubble(message: FreakyChatMessage) {
                     .border(1.dp, Ice.copy(alpha = 0.55f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Text("T", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("F", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
 
             Spacer(Modifier.width(10.dp))

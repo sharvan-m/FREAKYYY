@@ -173,7 +173,7 @@ class FreakyAccessibilityService : AccessibilityService() {
 
         // Mini Freaky squircle emblem matching the home orb
         val badge = TextView(this).apply {
-            text = "T"
+            text = "F"
             setTextColor(Color.parseColor("#F8FAFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
