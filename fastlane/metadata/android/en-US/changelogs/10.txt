@@ -1,0 +1,1 @@
+Smooth Dynamic Island morph; asks you to unlock and then continues; save a copied number as a contact; set screen timeout directly; faster start-up; generic app names like notepad and calculator.

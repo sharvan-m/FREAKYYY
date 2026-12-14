@@ -31,6 +31,8 @@ enum class FreakyCommandType {
     SCREEN_RECORD,
     READ_APP_UNREAD,
     SYSTEM_UPDATE_CHECK,
+    SAVE_CONTACT,
+    SCREEN_TIMEOUT,
     READ_NOTIFICATIONS,
     REPLY_NOTIFICATION,
     WAKE_WORD,
@@ -180,6 +182,11 @@ object FreakyCommandHandler {
             return unknown()
         }
 
+        // "save the number I copied as Thambi", "screen timeout 2 minutes": before memory, which
+        // would otherwise swallow "save ... as ..." and reply "Got it".
+        detectSaveContact(cleaned)?.let { return it }
+        detectScreenTimeout(cleaned)?.let { return it }
+
         // Things the user teaches Freaky, and asking them back, resolve on-device.
         detectLearnedProcedure(cleaned)?.let { return it }
         detectMemorySave(cleaned)?.let { return it }
@@ -322,6 +329,36 @@ object FreakyCommandHandler {
         }
 
         return command.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** "save (this|that|the copied) number (in my contacts) as NAME", "save 98400 12345 as Ravi". */
+    internal fun detectSaveContact(cleaned: String): FreakyCommand? {
+        val t = cleaned.lowercase()
+        if (!Regex("""\b(save|add|store)\b""").containsMatchIn(t)) return null
+        val mentionsNumber = Regex("""\b(number|no|contact|mobile|phone)\b""").containsMatchIn(t) ||
+            FreakySystemActions.extractPhoneNumber(cleaned).isNotBlank()
+        if (!mentionsNumber) return null
+        val m = Regex("""\b(?:as|name it|named|called|under)\s+(.+)$""", RegexOption.IGNORE_CASE).find(cleaned) ?: return null
+        val name = m.groupValues[1]
+            .replace(Regex("""\b(in|to|into)\s+(my\s+)?(contacts?|phone|contact list)\b.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b(please|bro|brother|da|machi)\b""", RegexOption.IGNORE_CASE), "")
+            .trim().trim('.', ',', '"')
+        if (name.isBlank() || name.split(' ').size > 4) return null
+        return FreakyCommand(
+            type = FreakyCommandType.SAVE_CONTACT,
+            contactQuery = name,
+            phoneNumber = FreakySystemActions.extractPhoneNumber(cleaned.substring(0, m.range.first))
+        )
+    }
+
+    /** "set screen timeout to 2 minutes", "change sleep timer to 30 seconds", "auto lock 1 min". */
+    internal fun detectScreenTimeout(cleaned: String): FreakyCommand? {
+        val t = cleaned.lowercase()
+        if (!Regex("""\b(screen\s*time\s*out|screen\s*timeout|sleep\s*timer|sleep\s*time|auto\s*-?\s*lock|screen\s*off\s*time|display\s*timeout)\b""").containsMatchIn(t)) return null
+        val m = Regex("""(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m)\b""").find(t) ?: return null
+        val n = m.groupValues[1].toIntOrNull() ?: return null
+        val secs = if (m.groupValues[2].startsWith("m")) n * 60 else n
+        return FreakyCommand(type = FreakyCommandType.SCREEN_TIMEOUT, durationSeconds = secs)
     }
 
     private fun detectOpenApp(cleaned: String): FreakyCommand {

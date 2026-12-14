@@ -170,4 +170,24 @@ class FreakyChoiceTest {
         assertTrue(FreakyRouteStore.similarity(a, "hey freaky check system update in settings please") >= 0.75)
         assertTrue(FreakyRouteStore.similarity(a, "turn on wifi in settings") < 0.75)
     }
+
+    @Test
+    fun savesCopiedNumberAsContactNotMemory() {
+        val c = FreakyCommandHandler.detectCommand("save that number in my contacts as Thambi")
+        assertEquals(FreakyCommandType.SAVE_CONTACT, c.type)
+        assertEquals("thambi", c.contactQuery)
+        assertEquals("", c.phoneNumber)
+        val d = FreakyCommandHandler.detectCommand("save 98400 12345 as Ravi")
+        assertEquals(FreakyCommandType.SAVE_CONTACT, d.type)
+        assertEquals("9840012345", d.phoneNumber)
+        assertEquals("+919840012345", FreakySystemActions.extractPhoneNumber("call +91 98400-12345 now"))
+    }
+
+    @Test
+    fun screenTimeoutIsDirect() {
+        val c = FreakyCommandHandler.detectCommand("charge sleep timer of phone to 2 minute in settings")
+        assertEquals(FreakyCommandType.SCREEN_TIMEOUT, c.type)
+        assertEquals(120, c.durationSeconds)
+        assertEquals(30, FreakyCommandHandler.detectCommand("set screen timeout to 30 seconds").durationSeconds)
+    }
 }

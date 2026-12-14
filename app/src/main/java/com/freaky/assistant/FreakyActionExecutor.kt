@@ -159,6 +159,12 @@ object FreakyActionExecutor {
                 FreakyGeminiClient.searchAndAnswerInBackground(command.target, apiKey, backupApiKey),
                 preferOutcomeMessage = true
             )
+            FreakyCommandType.SAVE_CONTACT -> FreakyExecutionOutcome.Completed(
+                FreakySystemActions.saveContact(context, command.contactQuery, command.phoneNumber).message
+            )
+            FreakyCommandType.SCREEN_TIMEOUT -> FreakyExecutionOutcome.Completed(
+                FreakySystemActions.setScreenTimeout(context, command.durationSeconds).message
+            )
             FreakyCommandType.MEMORY_SAVE -> {
                 FreakyMemoryStore(context).remember(command.target, command.message)
                 FreakyExecutionOutcome.Completed(

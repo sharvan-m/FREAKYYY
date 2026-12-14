@@ -275,7 +275,7 @@ private fun PermissionsStep() {
 
     val mic = remember(r) { has(Manifest.permission.RECORD_AUDIO) }
     val notifyPost = remember(r) { Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS) }
-    val contacts = remember(r) { has(Manifest.permission.READ_CONTACTS) && has(Manifest.permission.CALL_PHONE) }
+    val contacts = remember(r) { has(Manifest.permission.READ_CONTACTS) && has(Manifest.permission.WRITE_CONTACTS) && has(Manifest.permission.CALL_PHONE) }
     val device = remember(r) { FreakySystemActions.isAccessibilityEnabled(context) }
     val notifRead = remember(r) { FreakyNotificationListenerService.hasNotificationAccess(context) }
     val assistant = remember(r) { FreakySystemActions.isDefaultAssistant(context) }
@@ -292,9 +292,9 @@ private fun PermissionsStep() {
                 StatusOrAction(device, "Open") { FreakySystemActions.openAccessibilitySettings(context) }
             })
             GroupDivider()
-            SettingsRow(FreakyIcon.Phone, "Contacts and calls", "Call and text people by name", trailing = {
+            SettingsRow(FreakyIcon.Phone, "Contacts and calls", "Call, text and save people by name", trailing = {
                 StatusOrAction(contacts, "Allow") {
-                    launcher.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
+                    launcher.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS, Manifest.permission.CALL_PHONE))
                 }
             })
             GroupDivider()

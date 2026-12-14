@@ -662,7 +662,7 @@ fun SendButton(enabled: Boolean, onClick: () -> Unit, size: androidx.compose.ui.
  * Softly fades the list into the background at its top and bottom, so messages don't end in
  * a hard line right above the typing bar.
  */
-private fun Modifier.fadingEdges(): Modifier = this
+internal fun Modifier.fadingEdges(): Modifier = this
     .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()

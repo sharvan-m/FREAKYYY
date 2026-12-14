@@ -1603,4 +1603,90 @@ object FreakySystemActions {
             if (seconds > 0 || isEmpty()) add("$seconds ${if (seconds == 1) "second" else "seconds"}")
         }.joinToString(" ")
     }
+
+    /** The first phone number in [text], digits and a leading + only, or "" if none. */
+    internal fun extractPhoneNumber(text: String): String {
+        val m = Regex("""\+?\d[\d\s().-]{5,}\d""").find(text) ?: return ""
+        val raw = m.value
+        val digits = raw.filter { it.isDigit() }
+        if (digits.length < 7 || digits.length > 15) return ""
+        return (if (raw.trimStart().startsWith("+")) "+" else "") + digits
+    }
+
+    /**
+     * Saves [name] with [number] (or the number on the clipboard) as a new contact. With the
+     * contacts write permission it saves directly; otherwise it opens a filled-in contact form.
+     */
+    fun saveContact(context: Context, name: String, number: String): SystemActionOutcome {
+        val cleanName = name.trim().trim('"', '.', ',').split(Regex("\\s+"))
+            .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+        var phone = extractPhoneNumber(number)
+        if (phone.isBlank()) {
+            val clip = try {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+            } catch (_: Exception) { "" }
+            phone = extractPhoneNumber(clip)
+        }
+        if (phone.isBlank()) {
+            return SystemActionOutcome(false, "I couldn't find a phone number. Copy it again or say the number.")
+        }
+        if (cleanName.isBlank()) {
+            return SystemActionOutcome(false, "What name should I save $phone as?")
+        }
+        if (hasPermission(context, android.Manifest.permission.WRITE_CONTACTS)) {
+            try {
+                val ops = arrayListOf(
+                    android.content.ContentProviderOperation.newInsert(android.provider.ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(android.provider.ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                        .withValue(android.provider.ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                        .build(),
+                    android.content.ContentProviderOperation.newInsert(android.provider.ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(android.provider.ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(android.provider.ContactsContract.Data.MIMETYPE, android.provider.ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                        .withValue(android.provider.ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                        .build(),
+                    android.content.ContentProviderOperation.newInsert(android.provider.ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(android.provider.ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(android.provider.ContactsContract.Data.MIMETYPE, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                        .withValue(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
+                        .withValue(android.provider.ContactsContract.CommonDataKinds.Phone.TYPE, android.provider.ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                        .build()
+                )
+                context.contentResolver.applyBatch(android.provider.ContactsContract.AUTHORITY, ops)
+                return SystemActionOutcome(true, "Saved $cleanName ($phone) to your contacts.")
+            } catch (_: Exception) {
+                // fall through to the contact form
+            }
+        }
+        return try {
+            val intent = Intent(android.provider.ContactsContract.Intents.Insert.ACTION).apply {
+                type = android.provider.ContactsContract.RawContacts.CONTENT_TYPE
+                putExtra(android.provider.ContactsContract.Intents.Insert.NAME, cleanName)
+                putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phone)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            SystemActionOutcome(true, "I filled in $cleanName ($phone). Tap Save to keep it.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't open the contacts app.")
+        }
+    }
+
+    /** Sets how long the screen stays on before sleeping. Needs "Modify system settings". */
+    fun setScreenTimeout(context: Context, seconds: Int): SystemActionOutcome {
+        if (seconds <= 0) return SystemActionOutcome(false, "How long should the screen stay on?")
+        if (!canWriteSystemSettings(context)) {
+            openWriteSettingsPermission(context)
+            return SystemActionOutcome(false, "Allow Freaky to modify system settings, then ask me again.")
+        }
+        return try {
+            val ms = (seconds.coerceIn(15, 30 * 60) * 1000)
+            android.provider.Settings.System.putInt(context.contentResolver, android.provider.Settings.System.SCREEN_OFF_TIMEOUT, ms)
+            val label = if (ms % 60_000 == 0) "${ms / 60_000} minute${if (ms == 60_000) "" else "s"}" else "${ms / 1000} seconds"
+            SystemActionOutcome(true, "Screen timeout set to $label.")
+        } catch (_: Exception) {
+            SystemActionOutcome(false, "I couldn't change the screen timeout.")
+        }
+    }
 }

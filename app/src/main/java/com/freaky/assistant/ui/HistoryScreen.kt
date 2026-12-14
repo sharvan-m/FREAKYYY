@@ -125,8 +125,8 @@ fun FreakyHistoryScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize().clipToBounds(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                        modifier = Modifier.fillMaxSize().fadingEdges(),
+                        contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         groups.forEach { (bucket, items) ->

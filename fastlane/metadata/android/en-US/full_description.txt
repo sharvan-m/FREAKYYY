@@ -1,0 +1,17 @@
+Freaky is an Android assistant that actually uses your phone. Talk or type, and Freaky opens the app, taps through it and tells you the result in a few words.
+
+<b>What it can do</b>
+<ul>
+<li>Wake with "Hey Freaky" (offline wake word) or a long press of the power button</li>
+<li>Carry out multi-step tasks inside apps, with a live progress island and a Stop button</li>
+<li>Remember routes that worked and replay them next time</li>
+<li>Ask before sending, paying, deleting or changing accounts</li>
+<li>Call or text people by name, save contacts, summarise unread chats</li>
+<li>Control Wi-Fi, Bluetooth, hotspot, flashlight, volume, brightness, alarms, timers and screen timeout</li>
+<li>Reply in English, Tamil or Thanglish</li>
+</ul>
+
+<b>Privacy</b>
+Freaky has no account and no tracking. Your Gemini API key stays on the phone. Requests you make, and screen contents during a task, are sent to Google Gemini to understand them.
+
+Freaky needs your own free Gemini API key from Google AI Studio for AI features.

@@ -235,6 +235,10 @@ fun FreakyAssistOverlay(
             controller.cancelListening()
             onStepAside()
         }
+        controller.onNeedUnlock = {
+            controller.cancelListening()
+            onStepAside() // move out of the way so the lock screen can be unlocked
+        }
     }
 
     // Each opening starts clean: no leftover conversation from last time.

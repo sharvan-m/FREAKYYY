@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
 
-    <style name="Theme.Freaky" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Dark from the first frame: no white flash while Freaky starts. -->
+    <style name="Theme.Freaky" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/freaky_night</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/freaky_night</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/ic_launcher_foreground</item>
+    </style>
 
     <style name="Theme.Freaky.Floating" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>

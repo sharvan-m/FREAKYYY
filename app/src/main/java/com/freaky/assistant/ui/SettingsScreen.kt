@@ -176,7 +176,7 @@ fun FreakySettingsScreen(
                 val notifications = remember(r) { FreakyNotificationListenerService.hasNotificationAccess(context) }
                 val assistant = remember(r) { FreakySystemActions.isDefaultAssistant(context) }
                 val wakeOn = remember(r) { preferenceManager.isWakeWordEnabled() && FreakyWakeWordService.isRunning }
-                val contacts = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.READ_CONTACTS) }
+                val contacts = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.READ_CONTACTS) && FreakySystemActions.hasPermission(context, Manifest.permission.WRITE_CONTACTS) }
                 val calls = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.CALL_PHONE) }
                 val mic = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.RECORD_AUDIO) }
                 val bt = remember(r) {
@@ -218,7 +218,7 @@ fun FreakySettingsScreen(
                             .weight(1f)
                             .widthIn(max = 760.dp)
                             .fillMaxWidth()
-                            .clipToBounds()
+                            .fadingEdges()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 18.dp)
                     ) {
@@ -378,7 +378,7 @@ fun FreakySettingsScreen(
                             Perm(FreakyIcon.Mic, "Microphone", "Talk to Freaky", mic, listOf("mic", "microphone", "voice"))
                             { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
                             Perm(FreakyIcon.Search, "Contacts", "Call and text people by name", contacts, listOf("contacts", "call", "sms"))
-                            { permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS)) },
+                            { permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)) },
                             Perm(FreakyIcon.Phone, "Phone calls", "Call directly instead of opening the dialer", calls, listOf("phone", "call", "dialer"))
                             { permLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE)) },
                             Perm(FreakyIcon.Bolt, "Bluetooth status", "Check what's connected", bt, listOf("bluetooth"))
@@ -435,6 +435,23 @@ fun FreakySettingsScreen(
                         }
 
                         if (query.isBlank()) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                            ) {
+                                FreakyButton("Check for updates", FreakyButtonStyle.Secondary) {
+                                    runCatching {
+                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://github.com/sharvan-m/FREAKYYY#download")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                }
+                                FreakyButton("Privacy", FreakyButtonStyle.Secondary) {
+                                    runCatching {
+                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://github.com/sharvan-m/FREAKYYY/blob/main/PRIVACY.md")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                }
+                            }
                             Text(
                                 "Freaky v${com.freaky.assistant.BuildConfig.VERSION_NAME} · Your Android assistant",
                                 color = FreakyColors.TextTertiary,
@@ -797,7 +814,7 @@ private fun AppPickerPage(
         SearchField(query, { query = it }, "Search apps", Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 18.dp))
         Spacer(Modifier.height(6.dp))
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().clipToBounds(),
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().fadingEdges(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

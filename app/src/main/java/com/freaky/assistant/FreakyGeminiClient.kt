@@ -126,7 +126,7 @@ If asked who or what you are, say you are Freaky, an Android assistant. Never co
 Understand English and Tanglish (Tamil written in Latin script, e.g., "alarm vei", "torch podu", "open pannu", "bluetooth off pannu", "call pannu").
 Always reply ONLY with a single valid JSON object matching this schema:
 {
-  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "SCREEN_RECORD" | "READ_APP_UNREAD" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
+  "action": "OPEN_APP" | "SET_ALARM" | "SET_TIMER" | "FLASHLIGHT" | "DEVICE_TOGGLE" | "VOLUME" | "BRIGHTNESS" | "DND" | "RINGER_MODE" | "MEDIA" | "GLOBAL_ACTION" | "OPEN_SETTINGS" | "WEB_SEARCH" | "WEB_ANSWER" | "WIFI_INFO" | "QR_SCANNER" | "MEMORY_SAVE" | "MEMORY_RECALL" | "LEARN_PROCEDURE" | "EMAIL" | "CALENDAR_EVENT" | "TAKE_PHOTO" | "MEDIA_COUNT" | "CALL" | "SMS" | "WHATSAPP_SELF" | "SCREEN_RECORD" | "READ_APP_UNREAD" | "READ_NOTIFICATIONS" | "REPLY_NOTIFICATION" | "WAKE_WORD" | "SAVE_CONTACT" | "SCREEN_TIMEOUT" | "UI_TASK" | "OFFSCREEN_TASK" | "CHAT",
   "appName": string (for OPEN_APP, or browser app for WEB_SEARCH like "brave"/"chrome", or starting app for UI_TASK),
   "target": string (for DEVICE_TOGGLE: "bluetooth"|"wifi"|"mobile_data"|"hotspot"|"airplane_mode"|"auto_rotate"|"location"|"battery_saver"|"dark_mode"|"extra_dim"|"nfc"; for VOLUME stream: "media"|"ring"|"alarm"|"notification"|"call"; for RINGER_MODE: "normal"|"vibrate"|"silent"; for GLOBAL_ACTION: "back"|"home"|"recents"|"notifications"|"quick_settings"|"screenshot"|"lock_screen"|"power_dialog"; for OPEN_SETTINGS: "bluetooth"|"wifi"|"data_usage"|"notification_history"|"nfc"|"display"|"extra_dim"|"sound"|"battery"|"location"|"apps"|"storage"|"accessibility"|"security"|"general"; for WEB_SEARCH: full URL like "https://www.youtube.com" or search query; for EMAIL: recipient email; else ""),
   "operation": string (for VOLUME: "up"|"down"|"set"|"mute"|"unmute"|"max"; for BRIGHTNESS: "up"|"down"|"set"|"auto"|"max"|"min"; for MEDIA: "play_pause"|"play"|"pause"|"next"|"previous"|"stop"; else ""),
@@ -159,6 +159,8 @@ Rules:
 - For "open qr scanner" / "scan code", use "QR_SCANNER".
 - When the user teaches you how to perform a workflow or app trick ("in playstore click search twice to open search", "next time tap X"), use "LEARN_PROCEDURE" with "target" = app or workflow name and "message" = exact instruction taught.
 - When the user tells you a durable fact about themselves ("my name is Robinson", "my car is a Swift", "I work at Infosys"), use "MEMORY_SAVE" with "target" = the short fact name (e.g. "name", "car", "workplace") and "message" = the value.
+- To save a phone number as a new contact ("save this number as Ravi", "save the number I copied as Thambi"), use "SAVE_CONTACT" with "contactQuery" = the contact name exactly as the user wants it saved and "phoneNumber" = the number if they said it, else "" (Freaky then reads the copied number from the clipboard). Never use MEMORY_SAVE for this.
+- To change how long the screen stays on ("screen timeout", "sleep timer", "auto lock", "screen off after 2 minutes"), use "SCREEN_TIMEOUT" with "seconds" = the duration in seconds. Never use UI_TASK for this.
 - When the user asks what you remember about them, use "MEMORY_RECALL" with "target" = the fact name, or "" for everything.
 - Facts listed under "Known facts about this user" are things the user told you. Answer from them directly and never say you cannot remember.
 - For ANY question needing live, current, or real-time facts (e.g. "who is the prime minister now", current news, live weather, scores, stock prices, today's info), NEVER say you lack real-time info and NEVER tell the user to check a browser! Use action "WEB_ANSWER" with "target": "<search query>" so Freaky searches in the background and replies directly.
@@ -1429,6 +1431,17 @@ Rules:
                 "TAKE_PHOTO" -> FreakyCommand(
                     type = FreakyCommandType.TAKE_PHOTO,
                     enabled = obj.optBoolean("enabled", false),
+                    reply = reply
+                )
+                "SAVE_CONTACT" -> FreakyCommand(
+                    type = FreakyCommandType.SAVE_CONTACT,
+                    phoneNumber = obj.optString("phoneNumber", "").trim(),
+                    contactQuery = obj.optString("contactQuery", "").trim().ifBlank { target },
+                    reply = reply
+                )
+                "SCREEN_TIMEOUT" -> FreakyCommand(
+                    type = FreakyCommandType.SCREEN_TIMEOUT,
+                    durationSeconds = obj.optInt("seconds", 0).coerceAtLeast(0),
                     reply = reply
                 )
                 "CALL" -> FreakyCommand(

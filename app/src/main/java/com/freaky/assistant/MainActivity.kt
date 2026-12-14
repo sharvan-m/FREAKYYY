@@ -108,6 +108,15 @@ private fun FreakyApp(
 ) {
     val context = LocalContext.current
     val controller = rememberFreakyController(resumeRecent = true)
+    val activity = context as? android.app.Activity
+    LaunchedEffect(controller) {
+        controller.onNeedUnlock = {
+            if (activity != null && android.os.Build.VERSION.SDK_INT >= 26) {
+                (activity.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)
+                    ?.requestDismissKeyguard(activity, null)
+            }
+        }
+    }
     val appManager = remember(context) { FreakyAppManager(context.applicationContext) }
     val preferenceManager = remember(context) { FreakyPreferenceManager(context.applicationContext) }
     var screen by rememberSaveable {

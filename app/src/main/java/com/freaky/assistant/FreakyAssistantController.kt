@@ -90,6 +90,12 @@ class FreakyAssistantController(
      */
     var onExternalAction: (() -> Unit)? = null
 
+    /** Host hook to bring up the unlock screen (an Activity can call requestDismissKeyguard). */
+    var onNeedUnlock: (() -> Unit)? = null
+
+    private fun isPhoneLocked(): Boolean =
+        (appContext.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+
     private var activeJob: Job? = null
     private var answerRetries = 0
     private var nextMessageId = 1L
@@ -235,6 +241,24 @@ class FreakyAssistantController(
             command.type == FreakyCommandType.READ_APP_UNREAD ||
             command.type == FreakyCommandType.SYSTEM_UPDATE_CHECK ||
             (command.type == FreakyCommandType.GLOBAL_ACTION && command.target == "screenshot")
+        // Apps and other screens can't be used behind the lock screen: Freaky would tap blind and
+        // its island can't show there. Ask for an unlock, wait for it, then carry on.
+        val needsUnlock = needsScreen || command.type in setOf(
+            FreakyCommandType.OPEN_APP, FreakyCommandType.OPEN_SETTINGS, FreakyCommandType.SAVE_CONTACT
+        )
+        if (needsUnlock && isPhoneLocked()) {
+            respond("Unlock your phone and I'll do it.")
+            onNeedUnlock?.invoke()
+            val unlocked = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                while (isPhoneLocked()) kotlinx.coroutines.delay(400L)
+                true
+            }
+            if (unlocked == null) {
+                respond("The phone stayed locked, so I stopped.")
+                return
+            }
+            kotlinx.coroutines.delay(700L) // let the home screen settle after unlocking
+        }
         if (needsScreen && FreakySafety.confirmationFor(command) == null) {
             onExternalAction?.invoke()
         }
@@ -544,10 +568,15 @@ class FreakyAssistantController(
 
     init {
         // Reopening the app shortly after leaving it continues the same chat, like a messenger.
+        // Read from disk off the main thread so the first frame isn't held up by chat history.
         if (resumeRecent) {
-            conversationStore.listConversations().firstOrNull()
-                ?.takeIf { System.currentTimeMillis() - it.updatedAt < 30 * 60_000L }
-                ?.let { openConversation(it) }
+            scope.launch {
+                val recent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    conversationStore.listConversations().firstOrNull()
+                        ?.takeIf { System.currentTimeMillis() - it.updatedAt < 30 * 60_000L }
+                }
+                if (recent != null && messages.isEmpty()) openConversation(recent)
+            }
         }
     }
 

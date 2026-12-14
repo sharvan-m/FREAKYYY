@@ -413,35 +413,67 @@ class FreakyAccessibilityService : AccessibilityService() {
         }
 
         var expanded = false
+        var morph: android.animation.ValueAnimator? = null
+        val shell = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = pillH / 2f }
+        val pillY = (centerY - pillH / 2).coerceAtLeast(0)
+        val cardY = dp(6)
+
+        // Morphs the black island between pill and card like one shape: size, position and corner
+        // radius animate together, then the content fades in. No jump, no overshoot wobble.
+        fun runMorph(open: Boolean) {
+            card.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(cardW, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
+            )
+            val cardH = card.measuredHeight.coerceAtLeast(dp(120))
+            val w0 = if (open) pillW else cardW; val w1 = if (open) cardW else pillW
+            val h0 = if (open) pillH else cardH; val h1 = if (open) cardH else pillH
+            val y0 = if (open) pillY else cardY; val y1 = if (open) cardY else pillY
+            val r0 = if (open) pillH / 2f else dpf(30f); val r1 = if (open) dpf(30f) else pillH / 2f
+            pill.visibility = android.view.View.GONE
+            card.visibility = android.view.View.GONE
+            root.background = shell
+            morph = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = if (open) 340L else 280L
+                interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                addUpdateListener { va ->
+                    val f = va.animatedValue as Float
+                    params.width = (w0 + (w1 - w0) * f).toInt()
+                    params.height = (h0 + (h1 - h0) * f).toInt()
+                    params.y = (y0 + (y1 - y0) * f).toInt()
+                    shell.cornerRadius = r0 + (r1 - r0) * f
+                    try { wm.updateViewLayout(root, params) } catch (_: Exception) { cancel() }
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (cancelled) return
+                        root.background = null
+                        val content = if (open) card else pill
+                        if (open) params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                        try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+                        content.visibility = android.view.View.VISIBLE
+                        content.scaleX = 1f; content.scaleY = 1f
+                        content.alpha = 0f
+                        content.animate().alpha(1f).setDuration(160).start()
+                    }
+                })
+                start()
+            }
+        }
+
         fun setExpanded(open: Boolean) {
             if (open == expanded) return
             expanded = open
-            if (open) {
-                params.width = cardW
-                params.height = WindowManager.LayoutParams.WRAP_CONTENT
-                params.y = dp(6)
-                pill.visibility = android.view.View.GONE
-                card.visibility = android.view.View.VISIBLE
-                card.pivotX = cardW / 2f
-                card.pivotY = 0f
-                card.scaleX = 0.45f
-                card.scaleY = 0.3f
-                card.alpha = 0f
-                card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(0.9f)).start()
+            morph?.cancel()
+            card.animate().cancel()
+            pill.animate().cancel()
+            if (!open && card.visibility == android.view.View.VISIBLE) {
+                // Let the card's content fade first, then shrink the shape back to the camera.
+                card.animate().alpha(0f).setDuration(90).withEndAction { if (!expanded) runMorph(false) }.start()
             } else {
-                params.width = pillW
-                params.height = pillH
-                params.y = (centerY - pillH / 2).coerceAtLeast(0)
-                card.visibility = android.view.View.GONE
-                pill.visibility = android.view.View.VISIBLE
-                pill.scaleX = 1.4f
-                pill.alpha = 0f
-                pill.animate().scaleX(1f).alpha(1f).setDuration(260).start()
-            }
-            try {
-                wm.updateViewLayout(root, params)
-            } catch (_: Exception) {
+                runMorph(open)
             }
         }
         overlayExpand = { setExpanded(it) }
