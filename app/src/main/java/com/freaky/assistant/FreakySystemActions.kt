@@ -379,14 +379,64 @@ object FreakySystemActions {
         delay(900L)
         svc.showStatusOverlay("Step 3", "Reading the chat list…")
         onProgress("Step 3: Reading the chat list…")
-        val first = svc.captureScreenState(120).summary
-        svc.scroll("down")
-        delay(700L)
-        val second = svc.captureScreenState(120).summary
+        // Unread chats sit at the top of the list: read the screen as it opens, no scrolling.
+        val screenText = svc.captureScreenState(140).summary
         svc.hideStatusOverlay()
-        val summary = FreakyGeminiClient.summarizeChatList(app.name, first + "\n" + second, apiKey, backupApiKey)
+        val summary = FreakyGeminiClient.summarizeChatList(app.name, screenText, apiKey, backupApiKey)
             ?: return SystemActionOutcome(false, "I opened ${app.name} but couldn't summarise the chats.")
         return SystemActionOutcome(true, summary)
+    }
+
+    /**
+     * Opens the phone's System update screen directly (no Settings search) and reads the
+     * result. Returns success=false if the screen can't be opened, so the agent can try.
+     */
+    suspend fun checkSystemUpdate(
+        context: Context,
+        apiKey: String,
+        backupApiKey: String,
+        onProgress: (String) -> Unit = {}
+    ): SystemActionOutcome {
+        val svc = FreakyAccessibilityService.instance
+            ?: return SystemActionOutcome(false, "Turn on Freaky Device Control first.")
+        svc.showStatusOverlay("Step 1", "Opening System update…")
+        onProgress("Step 1: Opening System update…")
+        val candidates = listOf(
+            Intent("android.settings.SYSTEM_UPDATE_SETTINGS"),
+            context.packageManager.getLaunchIntentForPackage("com.bbk.updater")
+        ).filterNotNull()
+        var opened = false
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                opened = true
+                break
+            } catch (_: Exception) {
+            }
+        }
+        if (!opened) {
+            svc.hideStatusOverlay()
+            return SystemActionOutcome(false, "No direct update screen.")
+        }
+        // Let the updater finish its own check.
+        svc.showStatusOverlay("Step 2", "Checking for updates…")
+        onProgress("Step 2: Checking for updates…")
+        var text = ""
+        for (attempt in 0 until 6) {
+            delay(1200L)
+            text = svc.captureScreenState(80).summary
+            val lower = text.lowercase(Locale.ROOT)
+            val settled = listOf("latest", "up to date", "download", "install", "available", "new version")
+                .any { lower.contains(it) } && !lower.contains("checking")
+            if (settled) break
+        }
+        val shot = svc.captureScreenshotBase64()?.base64Jpeg
+        svc.hideStatusOverlay()
+        val answer = FreakyGeminiClient.summarizeScreen(
+            "This is the phone's System update page. Tell the user whether an update is available (and its version if shown).",
+            text, apiKey, backupApiKey, screenshotBase64 = shot
+        ) ?: return SystemActionOutcome(false, "Couldn't read the update screen.")
+        return SystemActionOutcome(true, answer)
     }
 
     const val WHATSAPP_SELF_CHAT_GOAL =

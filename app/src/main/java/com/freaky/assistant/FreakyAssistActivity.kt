@@ -196,6 +196,7 @@ fun FreakyAssistOverlay(
     val controller = rememberFreakyController()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var input by remember { mutableStateOf("") }
     val reveal = remember { Animatable(0f) }
     var leaving by remember { mutableStateOf(false) }
@@ -240,6 +241,8 @@ fun FreakyAssistOverlay(
     LaunchedEffect(openTick) {
         if (openTick == 0) return@LaunchedEffect
         leaving = false
+        focusManager.clearFocus()
+        keyboard?.hide()
         if (!controller.isThinking) {
             controller.newConversation()
             input = ""
@@ -409,7 +412,7 @@ fun FreakyAssistOverlay(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    com.freaky.assistant.ui.FreakyButton("Stop", com.freaky.assistant.ui.FreakyButtonStyle.Danger) { controller.stop() }
+                                    com.freaky.assistant.ui.FreakyButton("Stop", com.freaky.assistant.ui.FreakyButtonStyle.Danger) { controller.stop("overlay Stop button") }
                                 }
                                 state.isNotBlank() -> Text(
                                     state,

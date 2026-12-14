@@ -50,9 +50,20 @@ object FreakyLanguage {
     val needsLocalizing: Boolean
         get() = current == Mode.TAMIL || current == Mode.THANGLISH
 
-    /** Rule appended to the routing prompt (JSON replies). */
-    fun routingRule(): String = when (current) {
-        Mode.ENGLISH -> "LANGUAGE: write \"reply\" in clear English."
+    /**
+     * The language of one message: Tamil script -> TAMIL, romanised Tamil -> THANGLISH,
+     * otherwise ENGLISH. Used by Auto so Freaky answers in the language of THIS message and
+     * doesn't drift into Thanglish because earlier replies were Thanglish.
+     */
+    fun detect(text: String): Mode = when {
+        hasTamilScript(text) -> Mode.TAMIL
+        looksThanglish(text) -> Mode.THANGLISH
+        else -> Mode.ENGLISH
+    }
+
+    /** Rule appended to the routing prompt (JSON replies) for [userInput]. */
+    fun routingRule(userInput: String = ""): String = when (if (current == Mode.AUTO) detect(userInput) else current) {
+        Mode.ENGLISH -> "LANGUAGE: write \"reply\" in clear English ONLY - even if earlier replies in this chat were Tamil or Thanglish. Do not add \"speech\"."
         Mode.TAMIL -> "LANGUAGE: write \"reply\" in natural, conversational Tamil (Tamil script) the way people in Tamil Nadu actually talk - not formal or translated-sounding. Also add \"speech\": the same reply in Tamil script."
         Mode.THANGLISH -> "LANGUAGE: write \"reply\" in natural Thanglish (Tamil written in English letters, mixed with everyday English words, e.g. \"Sari da, alarm 6 mani ku vechiten\"). Also add \"speech\": exactly the same sentence written in Tamil script (keep English words as they are pronounced, in Tamil script) so a Tamil voice can read it naturally."
         Mode.AUTO -> "LANGUAGE: reply in the same language and style the user wrote in (English, Tamil, or Thanglish). If your \"reply\" contains any Tamil (in Tamil or English letters), also add \"speech\": the same reply in Tamil script."

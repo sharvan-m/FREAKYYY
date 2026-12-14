@@ -102,6 +102,25 @@ object FreakyActionExecutor {
                 FreakySystemActions.controlMedia(context, command.operation),
                 command.reply
             )
+            FreakyCommandType.SYSTEM_UPDATE_CHECK -> {
+                val direct = FreakySystemActions.checkSystemUpdate(context, apiKey, backupApiKey, onProgress)
+                if (direct.success) {
+                    FreakyExecutionOutcome.Completed(direct.message)
+                } else {
+                    val outcome = FreakyAutomationAgent.runTask(
+                        context = context,
+                        goal = command.message,
+                        apiKey = apiKey,
+                        backupApiKey = backupApiKey,
+                        initialAppHint = "settings",
+                        appManager = appManager,
+                        appMatcher = appMatcher,
+                        onProgress = onProgress,
+                        confirmSend = confirm
+                    )
+                    FreakyExecutionOutcome.Completed(outcome.message)
+                }
+            }
             FreakyCommandType.READ_APP_UNREAD -> finish(
                 FreakySystemActions.summarizeUnreadInApp(
                     context = context,

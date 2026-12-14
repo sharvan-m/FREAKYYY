@@ -177,26 +177,11 @@ private fun ConversationCard(
             .fillMaxWidth()
             .pressable(onClick = onOpen)
             .clip(shape)
-            .background(
-                if (isCurrent) Brush.linearGradient(listOf(FreakyColors.Blue.copy(alpha = 0.22f), FreakyColors.Violet.copy(alpha = 0.14f)))
-                else Brush.linearGradient(listOf(Color(0x14FFFFFF), Color(0x08FFFFFF)))
-            )
-            .border(1.dp, if (isCurrent) FreakyColors.Blue.copy(alpha = 0.5f) else FreakyColors.Stroke, shape)
-            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)
+            // The open chat is just a touch lighter - no outline, no dot.
+            .background(if (isCurrent) Color(0x1FFFFFFF) else Color(0x0FFFFFFF))
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(FreakyColors.AccentBrush),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    convo.title.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "•",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -208,10 +193,7 @@ private fun ConversationCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isCurrent) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(FreakyColors.Cyan))
-                    }
+
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(

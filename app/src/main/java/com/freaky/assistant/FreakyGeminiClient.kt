@@ -35,7 +35,9 @@ data class UiStepDecision(
     val appName: String = "",
     val reason: String = "",
     /** The planner judged the goal already satisfied on the current screen. */
-    val goalMet: Boolean = false
+    val goalMet: Boolean = false,
+    /** Short note of what is done and what remains, fed back on the next step. */
+    val progress: String = ""
 )
 
 sealed class GeminiUiPlanResult {
@@ -138,7 +140,7 @@ Always reply ONLY with a single valid JSON object matching this schema:
   "title": string (email subject or calendar event title),
   "location": string (calendar event location),
   "message": string (alarm/timer label, SMS body, email body, calendar description, or exact full goal string for UI_TASK),
-  "reply": string (natural spoken response: under 25 words for actions; for CHAT knowledge answers up to 80 words, clear and specific)
+  "reply": string (for actions: only the result in 2-8 words, e.g. "Torch on.", "Opening WhatsApp."; for CHAT: a direct answer, short unless the user asked for detail, max 80 words)
 }
 What you can do on this phone (answer "what can you do" from this list): open any app, call or text contacts (you ask which person when a name matches several), read and reply to notifications, open the user's own WhatsApp chat, alarms and timers, flashlight, Wi-Fi/Bluetooth/data/hotspot/airplane/rotation/location/battery-saver/dark-mode/NFC toggles, volume, brightness, DND and ringer, media controls, screenshots and navigation, Settings pages, web and YouTube search, live answers via web search, QR scanning, camera, email and calendar, photo counts, remembering facts about the user, learning app tricks, and multi-step automation inside any app (UI_TASK).
 Rules:
@@ -164,6 +166,8 @@ Rules:
 - For replying to a recent notification in the background ("reply to mom saying on my way"), use "REPLY_NOTIFICATION" with "target" = sender or app filter (or "" for latest) and "message" = reply text.
 - For enabling or disabling the "Hey Freaky" background wake-word listener, use "WAKE_WORD" with "enabled": true or false.
 - When the user explicitly asks to run a multi-step app workflow OFF-SCREEN, IN THE BACKGROUND, SILENTLY, or ON A VIRTUAL DISPLAY without taking over the main screen, use "OFFSCREEN_TASK" with "appName" and "message".
+- "OPEN_SETTINGS" is ONLY for opening a settings page and stopping there. If the user wants something checked, found, read, changed or done INSIDE Settings (e.g. "check for system updates", "what's my Android version", "is there an update"), use "UI_TASK" with the full goal in "message".
+- ONLY THE LAST USER MESSAGE IS THE TASK. Earlier user messages without a reply were interrupted; they are NOT pending tasks - never carry them out or merge them into the new request.
 - Treat each new user request independently. NEVER reuse an old contact, account, or message text (such as an earlier DM recipient or "HI") from earlier chat turns unless the current request explicitly asks for it.
 - For multi-step inside-app or cross-app workflows (e.g. "open youtube and search ...", "open wireless debugging and wifi setting in settings"), use action "UI_TASK" and copy the user's goal into "message".
 - For general questions, knowledge, math, greetings, or conversation, use "CHAT".
@@ -192,10 +196,13 @@ Reply ONLY with a single valid JSON object:
   "direction": "up" | "down" | "left" | "right" (for "scroll"),
   "appName": string (for "launch_app", app name to open; or for "open_settings": "data_usage"|"nfc"|"notification_history"|"bluetooth"|"wifi"|"extra_dim"|"developer"|"general"),
   "goalMet": boolean (true ONLY if the current screen already shows the goal's end state),
+  "progress": string (max 20 words: "DONE: <parts finished> | LEFT: <parts remaining or 'nothing'>"),
   "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
 }
 Rules:
-- When you return "done", "reason" is ONE short plain sentence for the user (max 12 words). If the goal was to check, find, read or tell something, the reason must state the ANSWER you found on screen (e.g. "You're on the latest version, no update available.", "Battery is at 64%."). Otherwise a short past-tense confirmation ("Switched to sharvan.m."). Never mention steps, clicks or screens.
+- When you return "done", "reason" is ONLY THE END RESULT in 2-8 words, like a friend confirming: "AC turned on.", "Wi-Fi is off.", "Switched to sharvan.m.", "No update available." If the goal asked for information, give just that answer ("Battery is at 64%."). Never list what you opened, selected or tapped.
+- BREAK THE GOAL INTO PARTS (e.g. "open Smart Remote, select Blue Star AC, turn it on" = 3 parts). Track them in "progress" and read the PROGRESS line from the previous step. When LEFT is nothing, return done immediately - do not verify again, do not re-open menus, do not explore.
+- An action that clearly succeeded (the screen changed to what you expected) counts as done; don't repeat it to "confirm".
 - GOAL CHECK FIRST, EVERY STEP: before choosing any action, look at the current screen and ask "is the user's goal already achieved here?". If yes, set "goalMet": true and "action": "done" with a one-line confirmation. Never take another action after the goal is met.
 - DO EXACTLY WHAT WAS ASKED, NOTHING MORE: never open posts, reels, stories, feeds, DMs, profiles, notifications or settings that the goal did not ask for, and never "explore" after finishing.
 - ACCOUNT SWITCHING (Instagram, YouTube, Gmail, etc.): open the account switcher, tap the requested account, then as soon as the app shows that account's username/name as the active account, return done. Do not tap anything else.
@@ -209,7 +216,8 @@ Rules:
 - To search inside Android Settings, look for "Search settings" (often a pill at the bottom or top of Settings) and click/tap it first, then use "type" with the search query into the search field.
 - Whenever the UI tree is empty, incomplete, or shows visual/game/image elements (e.g., Unity/Flutter canvas, buttons without text, animal/image quizzes), look at the screenshot and use "tap_xy" with normalized 0..1000 coordinates (0,0 = top-left; 1000,1000 = bottom-right).
 - If the screen belongs to another app and you haven't opened the target app yet, use "launch_app".
-- If a list might hide an option below, use "scroll" with direction "down".
+- ALREADY THERE: if the screen already shows the page the goal asked to open, return done immediately. The Wireless debugging page shows "IP address & Port" and "Pair device with QR code"; Developer options shows "USB debugging". Never re-open a settings page you already opened in this task.
+- READ BEFORE YOU SCROLL: right after an app or settings page opens, first act on what is visible on THIS screen. Unread, new and recent items are usually at the top. NEVER scroll as the first action in a freshly opened app. Only use "scroll" (direction "down") when the target is clearly not visible on the current screen.
 - Only return "done" when the requested goal has actually been completed and verified on screen.
 - If truly blocked (e.g. login required, missing element after scrolling), return "fail" with reason.
 """
@@ -715,6 +723,38 @@ Rules:
             (outcome as? HttpOutcome.Success)?.text?.trim()?.trim('"')?.takeIf { it.isNotBlank() }
         }
 
+    /**
+     * Answers [instruction] about a screen, from its text and (when given) a screenshot -
+     * some pages, like vivo's System update, don't expose their text to accessibility.
+     */
+    suspend fun summarizeScreen(
+        instruction: String,
+        screenText: String,
+        apiKey: String,
+        backupApiKey: String = "",
+        screenshotBase64: String? = null
+    ): String? =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank() && backupApiKey.isBlank()) return@withContext null
+            val prompt = "$instruction Answer in one short sentence. Do not mention the screen or UI.\n\n${screenText.take(5000)}"
+            val payload = if (screenshotBase64.isNullOrBlank()) {
+                buildProseAnswerPayload(prompt, withGoogleSearch = false)
+            } else {
+                JSONObject()
+                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
+                        .put(JSONObject().put("text", prompt))
+                        .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", screenshotBase64))))))
+                    .put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 256))
+                    .toString()
+            }
+            val outcome = if (apiKey.isNotBlank()) {
+                executeWithFailover(apiKey, backupApiKey, payload, instruction, prompt)
+            } else {
+                executeBackupProvider(backupApiKey, payload, instruction, prompt, jsonMode = false)
+            }
+            (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
+        }
+
     /** Summarises the unread conversations visible on a chat app's chat-list screen. */
     suspend fun summarizeChatList(appName: String, screenText: String, apiKey: String, backupApiKey: String = ""): String? =
         withContext(Dispatchers.IO) {
@@ -1200,7 +1240,7 @@ Rules:
         val root = JSONObject()
         val today = java.text.SimpleDateFormat("EEEE, d MMMM yyyy, h:mm a", java.util.Locale.ENGLISH)
             .format(java.util.Date())
-        val base = "${SYSTEM_PROMPT.trim()}\n\nCurrent date and time on the user's phone: $today.\n${FreakyLanguage.routingRule()}"
+        val base = "${SYSTEM_PROMPT.trim()}\n\nCurrent date and time on the user's phone: $today.\n${FreakyLanguage.routingRule(userInput)}"
         val instruction = if (memoryBlock.isBlank()) base else "$base\n\n$memoryBlock"
         root.put(
             "systemInstruction",
@@ -1471,7 +1511,8 @@ Rules:
                 direction = obj.optString("direction", "down").lowercase().trim(),
                 appName = obj.optString("appName", "").trim(),
                 reason = obj.optString("reason", "").trim(),
-                goalMet = obj.optBoolean("goalMet", false)
+                goalMet = obj.optBoolean("goalMet", false),
+                progress = obj.optString("progress", "").trim()
             )
             GeminiUiPlanResult.Success(step)
         } catch (e: Exception) {

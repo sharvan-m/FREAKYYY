@@ -110,6 +110,11 @@ class FreakyVoiceInteractionSession(context: Context) :
         savedStateController.performAttach()
         savedStateController.performRestore(null)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        // Never open with the keyboard up; it pushed the listening bar to mid-screen.
+        window?.window?.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
     }
 
     private fun attachOwnersUpwards(start: View?) {

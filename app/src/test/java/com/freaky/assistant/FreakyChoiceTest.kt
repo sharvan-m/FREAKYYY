@@ -162,4 +162,12 @@ class FreakyChoiceTest {
         assertTrue(FreakyLanguage.looksThanglish("Sari da, alarm 6 mani ku vechiten"))
         assertTrue(!FreakyLanguage.looksThanglish("The weather today is sunny and warm."))
     }
+
+    @Test
+    fun routeMatchingBySimilarWording() {
+        val a = "check for system update in settings"
+        assertTrue(FreakyRouteStore.similarity(a, "open settings and check for system updates") >= 0.75)
+        assertTrue(FreakyRouteStore.similarity(a, "hey freaky check system update in settings please") >= 0.75)
+        assertTrue(FreakyRouteStore.similarity(a, "turn on wifi in settings") < 0.75)
+    }
 }

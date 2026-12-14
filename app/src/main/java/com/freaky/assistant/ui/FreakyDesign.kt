@@ -314,28 +314,16 @@ fun DrawScope.drawFreakyIcon(icon: FreakyIcon, tint: Color) {
             }
         }
         FreakyIcon.Logo -> {
-            // Freaky's own mark: the geometric F from the launcher icon (not a star/sparkle).
-            val f = Path().apply {
-                moveTo(0.27f * s, 0.21f * s)
-                quadraticTo(0.27f * s, 0.17f * s, 0.31f * s, 0.17f * s)
-                lineTo(0.73f * s, 0.17f * s)
-                quadraticTo(0.77f * s, 0.17f * s, 0.77f * s, 0.21f * s)
-                lineTo(0.77f * s, 0.26f * s)
-                quadraticTo(0.77f * s, 0.30f * s, 0.73f * s, 0.30f * s)
-                lineTo(0.41f * s, 0.30f * s)
-                lineTo(0.41f * s, 0.45f * s)
-                lineTo(0.63f * s, 0.45f * s)
-                quadraticTo(0.67f * s, 0.45f * s, 0.67f * s, 0.49f * s)
-                lineTo(0.67f * s, 0.53f * s)
-                quadraticTo(0.67f * s, 0.57f * s, 0.63f * s, 0.57f * s)
-                lineTo(0.41f * s, 0.57f * s)
-                lineTo(0.41f * s, 0.79f * s)
-                quadraticTo(0.41f * s, 0.83f * s, 0.37f * s, 0.83f * s)
-                lineTo(0.31f * s, 0.83f * s)
-                quadraticTo(0.27f * s, 0.83f * s, 0.27f * s, 0.79f * s)
+            // Freaky's mark: three slanted light blades - suggests an F without being the letter.
+            fun blade(vararg pts: Float) = Path().apply {
+                moveTo(pts[0] * s, pts[1] * s)
+                var i = 2
+                while (i < pts.size) { lineTo(pts[i] * s, pts[i + 1] * s); i += 2 }
                 close()
             }
-            drawPath(f, tint)
+            drawPath(blade(0.292f, 0.125f, 0.4375f, 0.125f, 0.333f, 0.875f, 0.1875f, 0.875f), tint)
+            drawPath(blade(0.5f, 0.125f, 0.875f, 0.125f, 0.833f, 0.271f, 0.458f, 0.271f), tint)
+            drawPath(blade(0.5f, 0.417f, 0.75f, 0.417f, 0.708f, 0.5625f, 0.458f, 0.5625f), tint)
         }
         FreakyIcon.Music -> {
             line(0.40f, 0.70f, 0.40f, 0.20f); line(0.40f, 0.20f, 0.78f, 0.14f); line(0.78f, 0.14f, 0.78f, 0.62f)

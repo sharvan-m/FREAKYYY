@@ -30,6 +30,7 @@ enum class FreakyCommandType {
     WHATSAPP_SELF,
     SCREEN_RECORD,
     READ_APP_UNREAD,
+    SYSTEM_UPDATE_CHECK,
     READ_NOTIFICATIONS,
     REPLY_NOTIFICATION,
     WAKE_WORD,
@@ -687,6 +688,13 @@ object FreakyCommandHandler {
     }
 
     private fun detectSettingsSearch(cleaned: String): FreakyCommand? {
+        // "check for system update(s)" must actually check, not just open Settings.
+        if (Regex("""\b(check|look|see|any|is\s+there)\b.*\b(system|software|os|android)\s+updates?\b""").containsMatchIn(cleaned)) {
+            return FreakyCommand(
+                type = FreakyCommandType.SYSTEM_UPDATE_CHECK,
+                message = "Check for system updates: open Settings, open System update, and tell the user whether an update is available."
+            )
+        }
         if (!cleaned.contains("setting")) return null
         val inSettings = Regex(
             """^(?:search(?:\s+for)?|find|look\s+(?:up|for))\s+(.+?)\s+(?:in|inside|on)\s+settings?$"""

@@ -226,6 +226,7 @@ class FreakyAssistantController(
             command.type == FreakyCommandType.WHATSAPP_SELF ||
             command.type == FreakyCommandType.SCREEN_RECORD ||
             command.type == FreakyCommandType.READ_APP_UNREAD ||
+            command.type == FreakyCommandType.SYSTEM_UPDATE_CHECK ||
             (command.type == FreakyCommandType.GLOBAL_ACTION && command.target == "screenshot")
         if (needsScreen && FreakySafety.confirmationFor(command) == null) {
             onExternalAction?.invoke()
@@ -261,6 +262,8 @@ class FreakyAssistantController(
                 if (FreakyLanguage.looksThanglish(speech)) {
                     FreakyGeminiClient.toTamilScript(speech, apiKey, backupKey)?.let { speech = it }
                 }
+                // Actions get a short result on screen too ("AC turned on."), not a step-by-step story.
+                if (!isError) display = spokenFor(command, display)
                 respond(display, isError = isError, spoken = spokenFor(command, speech))
                 // Another app is now in front (opened, dialing, camera...): step aside so it is visible.
                 if (!isError && command.type in externalTypes) onExternalAction?.invoke()
@@ -309,9 +312,9 @@ class FreakyAssistantController(
     }
 
     /** Stops whatever Freaky is doing: a running task, speech, listening, a pending question. */
-    fun stop() {
+    fun stop(reason: String = "stop") {
         val wasBusy = activeJob != null
-        activeJob?.cancel()
+        activeJob?.cancel(kotlinx.coroutines.CancellationException("controller.stop: $reason"))
         activeJob = null
         isThinking = false
         stepTrace.clear()
@@ -406,7 +409,7 @@ class FreakyAssistantController(
 
     /** Saves the current thread (if any) and starts an empty one. */
     fun newConversation() {
-        stop()
+        stop("newConversation")
         pending = null
         messages.clear()
         stepTrace.clear()
@@ -418,7 +421,7 @@ class FreakyAssistantController(
     }
 
     fun openConversation(conversation: FreakyConversation) {
-        stop()
+        stop("openConversation")
         pending = null
         messages.clear()
         messages.addAll(conversation.messages)
@@ -515,7 +518,7 @@ class FreakyAssistantController(
         val informational = command.type in setOf(
             FreakyCommandType.CHAT, FreakyCommandType.WEB_ANSWER, FreakyCommandType.MEMORY_RECALL,
             FreakyCommandType.READ_NOTIFICATIONS, FreakyCommandType.WIFI_INFO, FreakyCommandType.MEDIA_COUNT,
-            FreakyCommandType.READ_APP_UNREAD
+            FreakyCommandType.READ_APP_UNREAD, FreakyCommandType.SYSTEM_UPDATE_CHECK
         )
         if (informational) return message
         val first = message.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { message }
@@ -524,7 +527,7 @@ class FreakyAssistantController(
     }
 
     fun release() {
-        activeJob?.cancel()
+        activeJob?.cancel(kotlinx.coroutines.CancellationException("controller.release"))
         cancelListening()
         recognizer.destroy()
         speaker.shutdown()

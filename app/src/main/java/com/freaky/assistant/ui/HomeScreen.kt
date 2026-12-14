@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -114,7 +115,7 @@ fun FreakyHomeScreen(
     BackHandler(enabled = controller.isThinking || controller.pending != null || controller.isListening) {
         when {
             controller.pending != null -> controller.cancelPending()
-            else -> controller.stop()
+            else -> controller.stop("back key")
         }
     }
 
@@ -188,7 +189,9 @@ fun FreakyHomeScreen(
                     } else {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .fadingEdges(),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 14.dp, bottom = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
@@ -206,7 +209,7 @@ fun FreakyHomeScreen(
                                         ThinkingCard(
                                             progress = controller.progress,
                                             steps = controller.stepTrace.toList(),
-                                            onStop = { controller.stop() }
+                                            onStop = { controller.stop("home Stop button") }
                                         )
                                     }
                                 }
@@ -654,3 +657,23 @@ fun SendButton(enabled: Boolean, onClick: () -> Unit, size: androidx.compose.ui.
         )
     }
 }
+
+/**
+ * Softly fades the list into the background at its top and bottom, so messages don't end in
+ * a hard line right above the typing bar.
+ */
+private fun Modifier.fadingEdges(): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val edge = 28.dp.toPx().coerceAtMost(size.height / 4)
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                (edge / size.height) to Color.Black,
+                (1f - edge / size.height) to Color.Black,
+                1f to Color.Transparent
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+        )
+    }
