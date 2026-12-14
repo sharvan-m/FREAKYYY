@@ -11,6 +11,13 @@ val localProps = Properties().apply {
         file.inputStream().use { load(it) }
     }
 }
+// Release signing comes from keystore.properties (never committed). Without it the release
+// build is left unsigned instead of failing.
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
 val geminiApiKey = (localProps.getProperty("FREAKY_GEMINI_API_KEY") ?: "")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
@@ -25,19 +32,39 @@ android {
         applicationId = "com.freaky.assistant"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "2.5"
+        versionCode = 8
+        versionName = "2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
     }
 
+    signingConfigs {
+        if (keystoreProps.getProperty("storeFile") != null) {
+            create("release") {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
-            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // The public APK never carries a developer's key; users paste their own.
+            buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+        // Optimised like release but signed with the debug key, so it updates an existing
+        // debug install in place (chats and settings kept) and runs as smoothly as release.
+        create("personal") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
     }
     compileOptions {

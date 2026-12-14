@@ -896,7 +896,7 @@ object FreakyCommandHandler {
         }
     }
 
-    /** "my name is robinson", "change my name to Shravan", "remember that my office wifi is Heylooow", "i live in coimbatore" */
+    /** "my name is robinson", "change my name to Alex", "remember that my office wifi is HomeNet", "i live in coimbatore" */
     private fun detectMemorySave(cleaned: String): FreakyCommand? {
         Regex("""^(?:please\s+)?(?:change|update|set)\s+my\s+([a-z][a-z\s]{1,28}?)\s+(?:to|as|is)\s+(.+)$""")
             .find(cleaned)?.let {

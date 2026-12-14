@@ -491,19 +491,19 @@ private fun StatusHero(activeCount: Int, total: Int, aiReady: Boolean, assistant
 }
 
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     GlassCard(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)), corner = 22.dp, padding = 0.dp) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), content = content)
     }
 }
 
 @Composable
-private fun GroupDivider() {
+internal fun GroupDivider() {
     Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(FreakyColors.Stroke))
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     icon: FreakyIcon,
     title: String,
     subtitle: String,
@@ -526,7 +526,7 @@ private fun SettingsRow(
 
 /** "On" chip when granted, otherwise an action pill. */
 @Composable
-private fun StatusOrAction(on: Boolean, actionLabel: String, onAction: () -> Unit) {
+internal fun StatusOrAction(on: Boolean, actionLabel: String, onAction: () -> Unit) {
     AnimatedContent(targetState = on, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "status") { granted ->
         if (granted) {
             Row(
@@ -547,7 +547,7 @@ private fun StatusOrAction(on: Boolean, actionLabel: String, onAction: () -> Uni
 }
 
 @Composable
-private fun FreakySwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun FreakySwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
     val knob by animateDpAsState(if (checked) 22.dp else 2.dp, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium), label = "knob")
     val track by animateColorAsState(if (checked) FreakyColors.Blue else Color(0x33FFFFFF), tween(220), label = "track")
     Box(
@@ -578,7 +578,7 @@ private fun WakeWordRow(wakeOn: Boolean, onToggle: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: () -> Unit) {
+internal fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
     val active = remember(version) { prefs.getGeminiApiKey() }
     val custom = remember(version) { prefs.hasCustomGeminiApiKey() }

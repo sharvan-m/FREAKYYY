@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.5-8E7CFF?style=flat-square" alt="Version 2.5">
+  <img src="https://img.shields.io/badge/version-2.6-8E7CFF?style=flat-square" alt="Version 2.6">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2">
   <img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
@@ -19,6 +19,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky.apk"><b>⬇ Download APK (v2.6, 42 MB)</b></a>
+</p>
+
+<p align="center">
+  <a href="#download">Download</a> ·
   <a href="#features">Features</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -47,8 +52,26 @@ Freaky:  I found 3 contacts named Arun. Which one?
 > **Work in progress.** Freaky is built and tested on one vivo phone running Android 17.
 > Other phones and launchers may have rough edges; issue reports are welcome.
 
+## Download
+
+**[Download Freaky v2.6 (APK, 42 MB)](https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky.apk)**
+
+One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- and 64-bit).
+
+1. Download the APK on your phone and open it. Allow "Install unknown apps" for your browser
+   or file manager if asked.
+2. Open Freaky. A short setup walks you through permissions and the AI key.
+3. If Android blocks Device control, open Freaky's App info, tap ⋮ and choose
+   **Allow restricted settings**, then try again.
+
+The APK is signed with the project's own release key and contains no API key; you paste your
+own free Gemini key during setup.
+
+SHA-256: `94fed38aa1bb760dce4c272d8b96d55fe8b5812cb9f50111f3868b78172d9942`
+
 ## Table of contents
 
+- [Download](#download)
 - [Features](#features)
 - [Getting started](#getting-started)
 - [Usage](#usage)
@@ -97,13 +120,13 @@ cd FREAKYYY
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 ```
 
+`assembleRelease` needs a `keystore.properties` file (not in the repo) with `storeFile`,
+`storePassword`, `keyAlias` and `keyPassword`; without it the release APK is built unsigned.
+
 ### First run
 
-1. **Enable Device Control:** Settings > Accessibility > Freaky Device Control.
-   Sideloaded apps may first need *Allow restricted settings* from the app info page.
-2. **Add your key:** Freaky > Settings > AI brain, paste a Gemini API key.
-3. **Optional:** make Freaky the default digital assistant (power-button overlay) and turn on
-   "Hey Freaky".
+On first launch Freaky shows a five-step setup: welcome, how it works, permissions,
+the AI key, and language. Everything can be changed later in Settings.
 
 ## Usage
 
@@ -180,7 +203,8 @@ app/src/main/java/com/freaky/assistant/
 - [x] Route memory and replay
 - [x] English, Tamil and Thanglish
 - [ ] Voice lock (respond only to the owner's voice)
-- [ ] Release APKs on GitHub Releases
+- [x] Downloadable APK for every device
+- [x] First-launch setup with permissions
 - [ ] Testing on more devices and launchers
 
 ## FAQ

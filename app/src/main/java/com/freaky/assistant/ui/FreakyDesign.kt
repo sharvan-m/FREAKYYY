@@ -105,6 +105,24 @@ fun AuroraBackground(
     intensity: Float = 1f,
     content: @Composable BoxScope.() -> Unit
 ) {
+    // When the app already draws one shared aurora behind every screen, screens draw only content,
+    // so a screen transition never paints two animated backgrounds at once.
+    if (LocalAuroraShared.current) {
+        Box(modifier.fillMaxSize(), content = content)
+        return
+    }
+    SharedAurora(modifier, intensity, content)
+}
+
+/** Set to true by a parent that draws one [SharedAurora] for all screens beneath it. */
+val LocalAuroraShared = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+@Composable
+fun SharedAurora(
+    modifier: Modifier = Modifier,
+    intensity: Float = 1f,
+    content: @Composable BoxScope.() -> Unit
+) {
     val t = rememberInfiniteTransition(label = "aurora")
     // Kept as State and read only inside graphicsLayer, so no recomposition per frame.
     val phase = t.animateFloat(

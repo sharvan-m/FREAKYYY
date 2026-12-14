@@ -448,7 +448,7 @@ object FreakyAutomationAgent {
     }
 
     /**
-     * "switch to my other account sharvan.m" -> "sharvan.m". Only explicit usernames/names are
+     * "switch to my other account alex.k" -> "alex.k". Only explicit usernames/names are
      * extracted; a vague "switch to my other account" relies on the planner's goalMet check.
      */
     internal fun accountSwitchTarget(goal: String): String? {

@@ -158,7 +158,7 @@ Rules:
 - For "which wifi is connected" / "wifi name", use "WIFI_INFO".
 - For "open qr scanner" / "scan code", use "QR_SCANNER".
 - When the user teaches you how to perform a workflow or app trick ("in playstore click search twice to open search", "next time tap X"), use "LEARN_PROCEDURE" with "target" = app or workflow name and "message" = exact instruction taught.
-- When the user tells you a durable fact about themselves ("my name is Robinson", "my car is a Swift", "I work at KPR"), use "MEMORY_SAVE" with "target" = the short fact name (e.g. "name", "car", "workplace") and "message" = the value.
+- When the user tells you a durable fact about themselves ("my name is Robinson", "my car is a Swift", "I work at Infosys"), use "MEMORY_SAVE" with "target" = the short fact name (e.g. "name", "car", "workplace") and "message" = the value.
 - When the user asks what you remember about them, use "MEMORY_RECALL" with "target" = the fact name, or "" for everything.
 - Facts listed under "Known facts about this user" are things the user told you. Answer from them directly and never say you cannot remember.
 - For ANY question needing live, current, or real-time facts (e.g. "who is the prime minister now", current news, live weather, scores, stock prices, today's info), NEVER say you lack real-time info and NEVER tell the user to check a browser! Use action "WEB_ANSWER" with "target": "<search query>" so Freaky searches in the background and replies directly.
@@ -200,7 +200,7 @@ Reply ONLY with a single valid JSON object:
   "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
 }
 Rules:
-- When you return "done", "reason" is ONLY THE END RESULT in 2-8 words, like a friend confirming: "AC turned on.", "Wi-Fi is off.", "Switched to sharvan.m.", "No update available." If the goal asked for information, give just that answer ("Battery is at 64%."). Never list what you opened, selected or tapped.
+- When you return "done", "reason" is ONLY THE END RESULT in 2-8 words, like a friend confirming: "AC turned on.", "Wi-Fi is off.", "Switched to alex.k.", "No update available." If the goal asked for information, give just that answer ("Battery is at 64%."). Never list what you opened, selected or tapped.
 - BREAK THE GOAL INTO PARTS (e.g. "open Smart Remote, select Blue Star AC, turn it on" = 3 parts). Track them in "progress" and read the PROGRESS line from the previous step. When LEFT is nothing, return done immediately - do not verify again, do not re-open menus, do not explore.
 - An action that clearly succeeded (the screen changed to what you expected) counts as done; don't repeat it to "confirm".
 - GOAL CHECK FIRST, EVERY STEP: before choosing any action, look at the current screen and ask "is the user's goal already achieved here?". If yes, set "goalMet": true and "action": "done" with a one-line confirmation. Never take another action after the goal is met.

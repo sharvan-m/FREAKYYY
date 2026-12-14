@@ -161,9 +161,16 @@ class FreakyAssistantController(
         val history = messages.toList()
         appendMessage(isUser = true, text = text)
 
-        val local = FreakyCommandHandler.detectCommand(text)
         val apiKey = preferenceManager.getGeminiApiKey()
         val backupKey = preferenceManager.getBackupAiKey()
+        val local = FreakyCommandHandler.detectCommand(text).let { cmd ->
+            // "open mum contact", "open incognito mode", "open Notepad": not an installed app name,
+            // so let the AI work out what was meant instead of replying "I couldn't find it".
+            if (cmd.type == FreakyCommandType.OPEN_APP &&
+                (apiKey.isNotBlank() || backupKey.isNotBlank()) &&
+                appMatcher.match(cmd.appName).type == AppMatchType.NOT_FOUND
+            ) FreakyCommand(type = FreakyCommandType.UNKNOWN) else cmd
+        }
 
         if (local.type == FreakyCommandType.UNKNOWN && apiKey.isBlank() && backupKey.isBlank()) {
             respond("I didn't understand that. Add a Gemini API key in Settings to enable AI replies.", isError = true)
@@ -338,19 +345,21 @@ class FreakyAssistantController(
     }
 
     private fun respond(
-        text: String,
+        message: String,
         isError: Boolean = false,
         listenAfter: Boolean = false,
         speak: Boolean = true,
-        spoken: String = text
+        spoken: String = message
     ) {
+        val text = friendlyError(message)
+        val spokenText = if (spoken == message) text else friendlyError(spoken)
         appendMessage(isUser = false, text = text, isError = isError)
         if (!speak || !speakReplies) {
             if (listenAfter) startListening()
             return
         }
         cancelListening()
-        speaker.speak(spoken, onDone = if (listenAfter) {
+        speaker.speak(spokenText, onDone = if (listenAfter) {
             {
                 // Re-open the mic so the user can just say "yes" or a name.
                 if (pending != null) startListening()
@@ -564,4 +573,22 @@ fun rememberFreakyController(resumeRecent: Boolean = false): FreakyAssistantCont
         onDispose { controller.release() }
     }
     return controller
+
+}
+
+/** Internal "Error: ..." codes become a sentence a person would say; raw JSON is never shown. */
+private fun friendlyError(text: String): String {
+    if (!text.startsWith("Error", ignoreCase = true) && !text.contains("{")) return text
+    val t = text.lowercase()
+    return when {
+        "invalid api key" in t || "api key required" in t || "no primary key" in t ->
+            "My Gemini key isn't working. Check it in Settings."
+        "rate limit" in t -> "I've hit the AI usage limit. Try again in a minute."
+        "busy" in t || "unavailable" in t -> "The AI is busy right now. Try again in a moment."
+        "network" in t -> "I can't reach the internet right now."
+        "permission" in t -> "I need a permission for that. You can allow it in Settings."
+        "empty ai response" in t -> "I didn't get an answer back. Try asking again."
+        text.contains("{") -> text.substringBefore("{").trim().trimEnd(':').ifBlank { "Something went wrong. Try again." }
+        else -> "That didn't work. Try again."
+    }
 }

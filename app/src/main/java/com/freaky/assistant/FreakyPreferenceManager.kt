@@ -19,6 +19,14 @@ class FreakyPreferenceManager(context: Context) {
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_BACKUP_AI_KEY = "backup_ai_api_key"
         private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+        private const val KEY_ONBOARDED = "onboarding_done_v1"
+    }
+
+    /** True once the first-launch welcome and permission walkthrough has been completed. */
+    fun isOnboarded(): Boolean = preferences.getBoolean(KEY_ONBOARDED, false)
+
+    fun setOnboarded(done: Boolean) {
+        preferences.edit().putBoolean(KEY_ONBOARDED, done).apply()
     }
 
     fun isWakeWordEnabled(): Boolean =

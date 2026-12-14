@@ -401,10 +401,16 @@ object FreakySystemActions {
             ?: return SystemActionOutcome(false, "Turn on Freaky Device Control first.")
         svc.showStatusOverlay("Step 1", "Opening System update…")
         onProgress("Step 1: Opening System update…")
-        val candidates = listOf(
-            Intent("android.settings.SYSTEM_UPDATE_SETTINGS"),
-            context.packageManager.getLaunchIntentForPackage("com.bbk.updater")
-        ).filterNotNull()
+        // The standard intent first, then the updater apps of common brands
+        // (vivo/iQOO, Samsung, Xiaomi, OPPO/realme/OnePlus, Motorola, Huawei, Google).
+        val updaterPackages = listOf(
+            "com.bbk.updater", "com.wssyncmldm", "com.sec.android.soagent", "com.android.updater",
+            "com.oplus.ota", "com.oppo.ota", "com.coloros.sau", "com.oneplus.opbackup",
+            "com.motorola.ccc.ota", "com.huawei.android.hwouc"
+        )
+        val candidates = (listOf(Intent("android.settings.SYSTEM_UPDATE_SETTINGS")) +
+            updaterPackages
+                .mapNotNull { context.packageManager.getLaunchIntentForPackage(it) })
         var opened = false
         for (intent in candidates) {
             try {
@@ -749,7 +755,7 @@ object FreakySystemActions {
 
     /**
      * vivo Wi-Fi settings renders the connected row as one composite description:
-     * "Heylooow,Wi-Fi,Secure network. 2.4G network. Signal strength: 4 bars/4 bars.,Connected (tap to share)"
+     * "HomeNet,Wi-Fi,Secure network. 2.4G network. Signal strength: 4 bars/4 bars.,Connected (tap to share)"
      * The SSID is the field before the first comma.
      */
     internal fun parseWifiNameFromSettingsRow(label: String): String {
@@ -760,7 +766,7 @@ object FreakySystemActions {
     }
 
     internal fun parseWifiNameFromTileLabel(label: String): String {
-        // Vivo Control Centre format: "Wi-Fi-ConnectedHeylooow-Signal strength: 4 bars of 4 bars"
+        // Vivo Control Centre format: "Wi-Fi-ConnectedHomeNet-Signal strength: 4 bars of 4 bars"
         val vivoMatch = Regex("""Wi-?Fi-Connected(.+?)(?:-Signal|$)""", RegexOption.IGNORE_CASE)
             .find(label)
         if (vivoMatch != null) {

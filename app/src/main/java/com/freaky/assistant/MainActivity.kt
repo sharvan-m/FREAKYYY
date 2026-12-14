@@ -10,10 +10,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +21,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.CompositionLocalProvider
 import com.freaky.assistant.ui.FreakyHistoryScreen
+import com.freaky.assistant.ui.FreakyOnboardingScreen
+import com.freaky.assistant.ui.LocalAuroraShared
+import com.freaky.assistant.ui.SharedAurora
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.freaky.assistant.ui.FreakyHomeScreen
 import com.freaky.assistant.ui.FreakySettingsScreen
 import com.freaky.assistant.ui.theme.FreakyTheme
@@ -94,7 +97,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Home, History, Settings }
+private enum class Screen { Onboarding, Home, History, Settings }
 
 @Composable
 private fun FreakyApp(
@@ -107,8 +110,18 @@ private fun FreakyApp(
     val controller = rememberFreakyController(resumeRecent = true)
     val appManager = remember(context) { FreakyAppManager(context.applicationContext) }
     val preferenceManager = remember(context) { FreakyPreferenceManager(context.applicationContext) }
-    var screen by rememberSaveable { mutableStateOf(Screen.Home) }
+    var screen by rememberSaveable {
+        mutableStateOf(if (preferenceManager.isOnboarded()) Screen.Home else Screen.Onboarding)
+    }
     var history by remember { mutableStateOf<List<FreakyConversation>>(emptyList()) }
+    var historyTick by remember { mutableIntStateOf(0) }
+
+    // Chats are read from disk off the main thread, so opening Chats never stalls the animation.
+    LaunchedEffect(screen, historyTick) {
+        if (screen == Screen.History) {
+            history = withContext(Dispatchers.IO) { controller.listConversations() }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (preferenceManager.isWakeWordEnabled() &&
@@ -120,6 +133,7 @@ private fun FreakyApp(
 
     LaunchedEffect(wakeTick) {
         if (wakeTick == 0) return@LaunchedEffect
+        if (screen == Screen.Onboarding) return@LaunchedEffect
         screen = Screen.Home
         val cmd = wakeCommand?.trim()
         if (!cmd.isNullOrBlank()) {
@@ -131,46 +145,48 @@ private fun FreakyApp(
         }
     }
 
-    AnimatedContent(
-        targetState = screen,
-        transitionSpec = {
-            if (targetState != Screen.Home) {
-                (fadeIn(tween(260)) + slideInHorizontally(tween(340, easing = FastOutSlowInEasing)) { it / 4 }) togetherWith
-                    (fadeOut(tween(200)) + scaleOut(tween(300), targetScale = 0.96f))
-            } else {
-                (fadeIn(tween(260)) + scaleIn(tween(320, easing = FastOutSlowInEasing), initialScale = 0.96f)) togetherWith
-                    (fadeOut(tween(180)) + slideOutHorizontally(tween(280)) { it / 4 })
+    // One animated aurora behind every screen; screens draw only their content on top.
+    SharedAurora {
+        CompositionLocalProvider(LocalAuroraShared provides true) {
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    val forward = targetState.ordinal > initialState.ordinal
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 10 else -it / 10 }) togetherWith
+                        fadeOut(tween(120))
+                },
+                label = "screens"
+            ) { current ->
+                when (current) {
+                    Screen.Onboarding -> FreakyOnboardingScreen(
+                        preferenceManager = preferenceManager,
+                        onFinished = { screen = Screen.Home }
+                    )
+                    Screen.Home -> FreakyHomeScreen(
+                        controller = controller,
+                        onOpenHistory = { screen = Screen.History },
+                        onOpenSettings = { screen = Screen.Settings }
+                    )
+                    Screen.History -> FreakyHistoryScreen(
+                        conversations = history,
+                        currentId = controller.conversationId,
+                        onOpen = { convo ->
+                            controller.openConversation(convo)
+                            screen = Screen.Home
+                        },
+                        onDelete = { convo ->
+                            controller.deleteConversation(convo.id)
+                            historyTick++
+                        },
+                        onBack = { screen = Screen.Home }
+                    )
+                    Screen.Settings -> FreakySettingsScreen(
+                        appManager = appManager,
+                        preferenceManager = preferenceManager,
+                        onBack = { screen = Screen.Home }
+                    )
+                }
             }
-        },
-        label = "screens"
-    ) { current ->
-        when (current) {
-            Screen.Home -> FreakyHomeScreen(
-                controller = controller,
-                onOpenHistory = {
-                    history = controller.listConversations()
-                    screen = Screen.History
-                },
-                onOpenSettings = { screen = Screen.Settings }
-            )
-            Screen.History -> FreakyHistoryScreen(
-                conversations = history,
-                currentId = controller.conversationId,
-                onOpen = { convo ->
-                    controller.openConversation(convo)
-                    screen = Screen.Home
-                },
-                onDelete = { convo ->
-                    controller.deleteConversation(convo.id)
-                    history = controller.listConversations()
-                },
-                onBack = { screen = Screen.Home }
-            )
-            Screen.Settings -> FreakySettingsScreen(
-                appManager = appManager,
-                preferenceManager = preferenceManager,
-                onBack = { screen = Screen.Home }
-            )
         }
     }
 }
