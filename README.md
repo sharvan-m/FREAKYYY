@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.11-8E7CFF?style=flat-square" alt="Version 2.11">
-  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2">
-  <img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
-  <img src="https://img.shields.io/badge/Gemini-powered-FF7AD9?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini powered">
+  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest"><img src="https://img.shields.io/badge/version-2.11-8E7CFF?style=flat-square" alt="Version 2.11"></a>
+  <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"></a>
+  <a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2"></a>
+  <a href="https://developer.android.com/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose"></a>
+  <a href="https://ai.google.dev"><img src="https://img.shields.io/badge/Gemini-powered-FF7AD9?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini powered"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-5CE1FF?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -67,7 +67,7 @@ One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- a
 The APK is signed with the project's own release key and contains no API key; you paste your
 own free Gemini key during setup.
 
-SHA-256: `3dfdb99ad48aef45e2e3c1aad82dbe151574e28acc8a0bf6077573c95dad624f`
+SHA-256: `82b97e12b83ce6c03bfcc4d6251818bc90da97a8109b612060b7b3543a3fed3a`
 
 ## Table of contents
 

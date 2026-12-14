@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -453,10 +454,23 @@ fun FreakySettingsScreen(
                                 }
                             }
                             Text(
-                                "Freaky v${com.freaky.assistant.BuildConfig.VERSION_NAME} · Your Android assistant",
+                                "Freaky v${com.freaky.assistant.BuildConfig.VERSION_NAME}",
                                 color = FreakyColors.TextTertiary,
                                 fontSize = 12.sp,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            Text(
+                                androidx.compose.ui.text.buildAnnotatedString {
+                                    append("by ")
+                                    withStyle(androidx.compose.ui.text.SpanStyle(
+                                        brush = Brush.horizontalGradient(listOf(FreakyColors.Cyan, FreakyColors.Violet, Color(0xFFFF7AD9))),
+                                        fontWeight = FontWeight.SemiBold
+                                    )) { append("Sharvan") }
+                                },
+                                color = FreakyColors.TextTertiary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                         }
