@@ -1,0 +1,1 @@
+"Hey Freaky" is more reliable: a clear wake phrase fires on the first try, and listening restarts by itself after the mic was busy or Freaky was open.

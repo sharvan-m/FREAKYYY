@@ -237,6 +237,7 @@ class FreakyWakeWordService : Service() {
         }
 
         val thread = Thread {
+            var triggered = false
             var model: Model? = null
             var recognizer: Recognizer? = null
             var record: AudioRecord? = null
@@ -296,12 +297,15 @@ class FreakyWakeWordService : Service() {
                     }
                     if (phrase.isNotBlank()) {
                         val (rawMatched, cmd) = extractWakeCommand(phrase)
-                        // A single partial hit is often noise; require it twice (or a final result).
+                        // A clear "hey/hi/ok freaky" fires at once; look-alikes (frisky, free key)
+                        // must be heard twice or in a final result, to avoid false wakes.
+                        val strong = rawMatched && Regex("""\b(?:hey|hi|ok|okay|hello)\s+freaky\b""").containsMatchIn(phrase.lowercase())
                         pendingMatchCount = if (rawMatched) pendingMatchCount + 1 else 0
-                        val matched = rawMatched && (finalized || pendingMatchCount >= 2)
+                        val matched = rawMatched && (strong || finalized || pendingMatchCount >= 2)
                         if (matched) {
                             cooldownUntilMs = System.currentTimeMillis() + 3500L
                             recognizer.reset()
+                            triggered = true
                             mainHandler.post { triggerAssistant(cmd) }
                             break
                         }
@@ -326,6 +330,11 @@ class FreakyWakeWordService : Service() {
                 try {
                     model?.close()
                 } catch (_: Exception) {
+                }
+                // The loop also ends when the mic was briefly busy or failed. Unless it was stopped
+                // on purpose (or just woke Freaky), keep trying instead of going quiet for good.
+                if (!triggered && isRunning && !isPausedForActiveMic && listenThread === Thread.currentThread()) {
+                    mainHandler.post { scheduleRestart() }
                 }
             }
         }
@@ -380,12 +389,24 @@ class FreakyWakeWordService : Service() {
         scheduleRestart()
     }
 
+    private var restartPending = false
+
+    /** Restarts listening as soon as Freaky is closed and the phone is unlocked, checking every 1.2 s. */
     private fun scheduleRestart() {
-        mainHandler.postDelayed({
-            if (isRunning && !isPausedForActiveMic && !FreakyMicGate.isHeld() && !isDeviceLocked()) {
+        if (restartPending) return
+        restartPending = true
+        fun attempt() {
+            if (!isRunning) { restartPending = false; return }
+            val alive = listenThread?.isAlive == true
+            if (alive) { restartPending = false; return }
+            if (!isPausedForActiveMic && !FreakyMicGate.isHeld() && !isDeviceLocked()) {
+                restartPending = false
                 startVoskLoop()
+            } else {
+                mainHandler.postDelayed({ attempt() }, 1200L)
             }
-        }, 3600L)
+        }
+        mainHandler.postDelayed({ attempt() }, 1200L)
     }
 
     private fun ensureNotificationChannel() {
