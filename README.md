@@ -1,102 +1,206 @@
 <p align="center">
-  <img src="assets/freaky-logo.svg" width="96" height="96" alt="Freaky">
+  <img src="assets/freaky-logo.svg" width="112" height="112" alt="Freaky">
 </p>
 
 <h1 align="center">Freaky</h1>
 
 <p align="center">
-  An Android assistant that actually uses your phone.<br>
+  <b>An Android assistant that actually uses your phone.</b><br>
   Talk or type. Freaky opens the app, taps through it, and tells you the result.
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/version-2.5-8E7CFF?style=flat-square" alt="Version 2.5">
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
+  <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2">
+  <img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
+  <img src="https://img.shields.io/badge/Gemini-powered-FF7AD9?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini powered">
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="#what-it-can-do">Features</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#requirements">Requirements</a>
+  <a href="#privacy--safety">Privacy</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#contributing">Contributing</a>
 </p>
 
 ---
 
-Freaky is a voice and chat assistant for Android. It answers questions, controls device
-settings and works inside other apps the way you would: it reads the screen through the
-Accessibility service, decides the next step with Gemini, and taps, types and scrolls until
-the job is done. Simple commands run on the device with no network call.
+Most phone assistants stop at "here's a web result". Freaky keeps going: it reads the screen
+through Android's Accessibility service, decides the next step with Gemini, and taps, types and
+scrolls inside real apps until the job is done, then answers in a few words.
 
-> **Work in progress.** Freaky is developed and tested on a single vivo phone running
-> Android 17. Expect rough edges on other devices and launchers.
+```text
+You:     Open Smart Remote, select the Blue Star AC and turn it on
+Freaky:  AC turned on.
 
-## What it can do
+You:     Summarise my unread WhatsApp messages
+Freaky:  4 unread chats. Mum asked about dinner, the team moved the meeting to 5.
 
-- **Power button and "Hey Freaky".** Long-press power or say the wake word; a glowing overlay
-  opens over whatever you are doing and starts listening. The wake word runs offline (Vosk).
-- **Works inside apps.** "Open Smart Remote, select the Blue Star AC and switch it on" is
-  carried out step by step, with a Dynamic Island style card showing progress and a Stop button.
-- **Remembers routes.** A task that worked once is replayed next time, checked against the
-  screen; if something changed, Freaky re-plans and saves the corrected route.
-- **Asks only when it matters.** Sending, paying, deleting and account changes need your OK,
-  by voice or with Yes/No buttons. A message is confirmed right before Send is tapped.
-- **Calls the right person.** If a name matches several contacts, Freaky lists them and
-  listens for "the second one" or a name.
-- **Reads your chats.** "Open WhatsApp and summarise my unread messages" opens the Unread
-  filter and gives a short summary. Notifications can be read and replied to in the background.
-- **Device control.** Wi-Fi, Bluetooth, data, hotspot, airplane mode, flashlight, volume,
-  brightness, DND, alarms, timers, screenshots and screen recording.
-- **Live answers.** Questions about current events are answered from web search, not from
-  stale model memory.
-- **Memory.** "My name is ..." and other facts are kept across restarts and used in answers.
-- **English, Tamil and Thanglish.** Replies follow the language of each message. Tamil and
-  Thanglish are spoken by the native Tamil voice; English uses a deep British male voice.
-- **Chat history.** Conversations are saved with AI-written titles and can be searched.
+You:     Call Arun
+Freaky:  I found 3 contacts named Arun. Which one?
+```
 
-## How it works
+> **Work in progress.** Freaky is built and tested on one vivo phone running Android 17.
+> Other phones and launchers may have rough edges; issue reports are welcome.
 
-- **Fast path:** `FreakyCommandHandler` recognises common commands on the device (toggles,
-  alarms, calls, memory) with no API cost.
-- **Routing:** anything else goes to `FreakyGeminiClient.routeCommand`, which must return one
-  strict JSON action from a fixed list. Model output is validated and never executed as code.
-- **Automation:** `FreakyAutomationAgent` captures the accessibility tree and a screenshot,
-  asks the planner for one action, performs it, and repeats - with a goal check every step,
-  a progress note, a stuck detector and a step limit.
-- **Safety:** `FreakySafety` decides what needs confirmation; a question never changes device
-  state.
-- **Overlay:** `FreakyVoiceInteractionService` hosts the power-button overlay; the same
-  controller drives the main app, so both behave identically.
+## Table of contents
 
-## Requirements
+- [Features](#features)
+- [Getting started](#getting-started)
+- [Usage](#usage)
+- [How it works](#how-it-works)
+- [Project structure](#project-structure)
+- [Privacy & safety](#privacy--safety)
+- [Roadmap](#roadmap)
+- [FAQ](#faq)
+- [Contributing](#contributing)
+- [License](#license)
 
-| Requirement | Details |
+## Features
+
+| Feature | What it does |
 | --- | --- |
-| **Android** | 8.0 (API 26) or newer; developed on Android 17 |
-| **Gemini API key** | Pasted in Settings > AI brain. A Groq or second Gemini key can be added as backup |
-| **Accessibility** | "Freaky Device Control" must be enabled for in-app automation |
-| **Default assistant** | Optional, for the power-button overlay |
-| **Microphone** | For voice input and the offline wake word |
+| **Hands-free wake** | Long-press power or say "Hey Freaky". The wake word runs offline (Vosk). |
+| **Works inside apps** | Multi-step tasks in any app, with a Dynamic Island style pill around the camera showing progress and a Stop button. |
+| **Route memory** | A task that worked is saved by meaning and replayed next time; if the app changed, Freaky re-plans and updates the route. |
+| **Asks only when it matters** | Sending, paying, deleting and account changes need a spoken "yes" or a tap. Messages are confirmed right before Send. |
+| **Smart calling** | Several contacts with one name? Freaky lists them and listens for "the second one". |
+| **Chat summaries** | Unread WhatsApp and SMS conversations summarised in a sentence or two. |
+| **Device control** | Wi-Fi, Bluetooth, data, hotspot, airplane mode, flashlight, volume, brightness, DND, alarms, timers, screenshots, screen recording, system update check. |
+| **Live answers** | Current events come from web search, not stale model memory. |
+| **Memory** | Remembers facts you tell it ("my name is ...") across restarts. |
+| **Three languages** | English, Tamil and Thanglish, chosen per message, with a native Tamil voice and a deep English voice. |
+| **Chat history** | Saved conversations with AI-written titles and search. |
 
 ## Getting started
 
-1. **Build:** open the project in Android Studio, or run
+### Requirements
 
-   ```sh
-   ./gradlew assembleDebug
-   ```
+| Requirement | Details |
+| --- | --- |
+| **Android** | 8.0 (API 26) or newer; developed on Android 17 (API 37) |
+| **Gemini API key** | Free from Google AI Studio; a backup Groq or Gemini key is optional |
+| **Accessibility** | "Freaky Device Control" for in-app automation |
+| **Microphone** | For voice input and the wake word |
+| **Build tools** | Android Studio (its bundled JDK) |
 
-   The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-2. **Install:** `adb install -r -t app-debug.apk`.
-3. **Enable Device Control:** Settings > Accessibility > Freaky Device Control. Sideloaded
-   apps may first need "Allow restricted settings" from the app info page.
-4. **Add your key:** open Freaky > Settings > AI brain and paste a Gemini API key.
-5. **Optional:** set Freaky as the default digital assistant and turn on "Hey Freaky".
+### Build and install
 
-### Troubleshooting
+```sh
+git clone https://github.com/sharvan-m/FREAKYYY.git
+cd FREAKYYY
+./gradlew assembleDebug
+adb install -r -t app/build/outputs/apk/debug/app-debug.apk
+```
 
-- After every reinstall, Android turns Device Control off again; re-enable it.
-- If a task stops early, the last run is traced in the app's `files/last_task.txt`.
+### First run
+
+1. **Enable Device Control:** Settings > Accessibility > Freaky Device Control.
+   Sideloaded apps may first need *Allow restricted settings* from the app info page.
+2. **Add your key:** Freaky > Settings > AI brain, paste a Gemini API key.
+3. **Optional:** make Freaky the default digital assistant (power-button overlay) and turn on
+   "Hey Freaky".
+
+## Usage
+
+| Say or type | What happens |
+| --- | --- |
+| `turn on wifi` | Toggled instantly on the device, no AI call |
+| `set an alarm for 6:30` | Alarm created |
+| `open Instagram and switch to my other account` | Opens Instagram, switches, stops there |
+| `message Priya on WhatsApp saying I'm late` | Writes the message, asks before sending |
+| `check for system update` | Opens the updater and reads the result |
+| `what's the latest news on ISRO` | Answers from live search |
+
+Tap the island pill while a task runs to see each step; tap outside or swipe up to shrink it.
+
+## How it works
+
+```text
+ voice / text
+      │
+      ▼
+ FreakyCommandHandler ──► on-device fast path (toggles, alarms, calls, memory)
+      │ not matched
+      ▼
+ FreakyGeminiClient ────► one strict JSON action from a fixed list
+      │
+      ▼
+ FreakyActionExecutor ──► system action ───┐
+      │ UI task                            │
+      ▼                                    │
+ FreakyAutomationAgent                     │
+   loop: screen tree + screenshot          │
+         → planner picks one step          │
+         → tap / type / scroll             │
+         → goal check, progress note       │
+      │                                    │
+      ▼                                    ▼
+ short answer, spoken by FreakySpeaker ◄───┘
+```
+
+- Model output is validated JSON and is **never executed as code**.
+- The agent checks the goal every step, detects when it is stuck, and stops after 25 steps.
+- Successful routes are stored in `FreakyRouteStore` and replayed with a screen check.
+
+## Project structure
+
+```text
+app/src/main/java/com/freaky/assistant/
+├── FreakyAssistantController.kt      shared brain for app and overlay
+├── FreakyAutomationAgent.kt          screen-reading task loop
+├── FreakyAccessibilityService.kt     gestures, screen tree, island overlay
+├── FreakyGeminiClient.kt             routing, planning, summaries
+├── FreakyCommandHandler.kt           on-device command parsing
+├── FreakyActionExecutor.kt           carries out routed actions
+├── FreakySystemActions.kt            calls, chats, settings, updates
+├── FreakyRouteStore.kt               remembered task routes
+├── FreakyWakeWordService.kt          offline "Hey Freaky"
+├── FreakyVoiceInteractionService.kt  power-button overlay
+├── FreakyLanguage.kt, FreakyVoices.kt, FreakySpeaker.kt
+└── ui/                               Compose screens and design system
+```
+
+## Privacy & safety
+
+- **Your key stays on your phone.** The API key lives only in the app's private storage and is
+  sent only to the AI provider.
+- **Wake word is offline.** Speech is sent for recognition only after Freaky is woken.
+- **No silent sends.** Messages, payments, deletions and account changes always ask first.
+- **No passwords.** Freaky never types passwords or PINs; lock screens are yours to unlock.
+- Freaky does not yet recognise *whose* voice it hears; anyone saying the wake word can use it.
+
+## Roadmap
+
+- [x] Wake word, power-button overlay, Dynamic Island progress
+- [x] Route memory and replay
+- [x] English, Tamil and Thanglish
+- [ ] Voice lock (respond only to the owner's voice)
+- [ ] Release APKs on GitHub Releases
+- [ ] Testing on more devices and launchers
+
+## FAQ
+
+**Does it need root?** No. It uses the Accessibility service and standard Android APIs.
+
+**Why does Device Control turn off after updating?** Android disables accessibility services of
+sideloaded apps on reinstall. Turn it back on in Accessibility settings.
+
+**Can it be a real system island?** No. Only system apps can draw inside the status bar, so
+Freaky draws a compact pill around the camera instead.
+
+## Contributing
+
+Issues and pull requests are welcome. In bug reports, include the phone model, Android version
+and what you said or typed. Never put API keys in issues, logs or commits.
 
 ## Legal
 
-Freaky is an independent project, not affiliated with or endorsed by Google, vivo, Meta or
-any app it can control. App names are used only to describe compatibility.
+Freaky is an independent project, not affiliated with or endorsed by Google, vivo, Meta or any
+app it can control. App names are used only to describe compatibility.
 
 ## License
 
