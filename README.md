@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2">
   <img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
   <img src="https://img.shields.io/badge/Gemini-powered-FF7AD9?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini powered">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-5CE1FF?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -204,4 +205,6 @@ app it can control. App names are used only to describe compatibility.
 
 ## License
 
-No license has been chosen yet. All rights reserved by the Freaky authors until one is added.
+Freaky is released under the [MIT License](LICENSE).
+
+Copyright (c) 2026 Sharvan M
