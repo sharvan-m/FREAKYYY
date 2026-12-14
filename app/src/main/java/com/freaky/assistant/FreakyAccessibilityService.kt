@@ -99,6 +99,7 @@ class FreakyAccessibilityService : AccessibilityService() {
     private var overlayPillText: TextView? = null
     private var overlayStopButton: TextView? = null
     private var overlayExpand: ((Boolean) -> Unit)? = null
+    private var overlayTouchView: android.view.View? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -181,6 +182,10 @@ class FreakyAccessibilityService : AccessibilityService() {
 
     fun hideStatusOverlay() {
         mainHandler.post {
+            overlayTouchView?.let { tv ->
+                try { (getSystemService(WINDOW_SERVICE) as? WindowManager)?.removeView(tv) } catch (_: Exception) { }
+            }
+            overlayTouchView = null
             val view = overlayView
             if (view != null) {
                 // Shrink back into the camera, then remove.
@@ -266,7 +271,24 @@ class FreakyAccessibilityService : AccessibilityService() {
         pill.addView(android.view.View(this), LinearLayout.LayoutParams(holeW + dp(8), 1))
         val wave = WaveView(this)
         pill.addView(wave, LinearLayout.LayoutParams(dp(22), dp(14)))
-        root.addView(pill, android.widget.FrameLayout.LayoutParams(pillW, pillH))
+        // One fixed-size window holds everything; only the black shape inside it animates.
+        val pillYAbs = (centerY - pillH / 2).coerceAtLeast(0)
+        val winY = minOf(dp(6), pillYAbs)
+        val pillTop = pillYAbs - winY
+        val cardTop = dp(6) - winY
+        val shapeRect = android.graphics.RectF()
+        var shapeRadius = pillH / 2f
+        val shapePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+        val shapeView = object : android.view.View(this) {
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                if (!shapeRect.isEmpty) canvas.drawRoundRect(shapeRect, shapeRadius, shapeRadius, shapePaint)
+            }
+        }
+        root.addView(shapeView, android.widget.FrameLayout.LayoutParams(-1, -1))
+        root.addView(pill, android.widget.FrameLayout.LayoutParams(pillW, pillH).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            topMargin = pillTop
+        })
 
         // ---------- Expanded card ----------
         var onSwipeUp: () -> Unit = {}
@@ -392,71 +414,119 @@ class FreakyAccessibilityService : AccessibilityService() {
         buttons.addView(yes, LinearLayout.LayoutParams(0, dp(48), 1f))
         confirm.addView(buttons)
         card.addView(confirm)
-        root.addView(card, android.widget.FrameLayout.LayoutParams(cardW, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(card, android.widget.FrameLayout.LayoutParams(cardW, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = cardTop
+        })
 
+        // Tallest the card can get (with the Send / Don't send question showing).
+        fun measureCard(): Int {
+            card.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(cardW, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
+            )
+            return card.measuredHeight
+        }
+        val confirmWas = confirm.visibility
+        confirm.visibility = android.view.View.VISIBLE
+        val maxCardH = measureCard()
+        confirm.visibility = confirmWas
+        val winH = cardTop + maxCardH + dp(8)
+
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         val params = WindowManager.LayoutParams(
-            pillW,
-            pillH,
+            cardW, winH,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, // collapsed: taps pass through
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = (centerY - pillH / 2).coerceAtLeast(0)
+            y = winY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        // Small invisible window over the pill that catches the tap while collapsed.
+        val touchView = android.view.View(this)
+        val touchParams = WindowManager.LayoutParams(
+            pillW, pillH, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = pillYAbs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
 
+        fun pillRect() = android.graphics.RectF(((cardW - pillW) / 2f), pillTop.toFloat(), ((cardW + pillW) / 2f), (pillTop + pillH).toFloat())
+        fun cardRect(h: Int) = android.graphics.RectF(0f, cardTop.toFloat(), cardW.toFloat(), (cardTop + h).toFloat())
+        fun setTouchable(on: Boolean) {
+            params.flags = if (on) baseFlags else baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+            touchView.visibility = if (on) android.view.View.GONE else android.view.View.VISIBLE
+        }
+
         var expanded = false
         var morph: android.animation.ValueAnimator? = null
-        val shell = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = pillH / 2f }
-        val pillY = (centerY - pillH / 2).coerceAtLeast(0)
-        val cardY = dp(6)
-
-        // Morphs the black island between pill and card like one shape: size, position and corner
-        // radius animate together, then the content fades in. No jump, no overshoot wobble.
+        // One shape grows out of the pill into the card (and back). Only drawing changes per frame:
+        // no window resize, no layout pass, so there are no empty frames.
         fun runMorph(open: Boolean) {
-            card.measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(cardW, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
-            )
-            val cardH = card.measuredHeight.coerceAtLeast(dp(120))
-            val w0 = if (open) pillW else cardW; val w1 = if (open) cardW else pillW
-            val h0 = if (open) pillH else cardH; val h1 = if (open) cardH else pillH
-            val y0 = if (open) pillY else cardY; val y1 = if (open) cardY else pillY
-            val r0 = if (open) pillH / 2f else dpf(30f); val r1 = if (open) dpf(30f) else pillH / 2f
-            pill.visibility = android.view.View.GONE
-            card.visibility = android.view.View.GONE
-            root.background = shell
+            morph?.cancel()
+            val cardH = measureCard()
+            val from = if (open) pillRect() else cardRect(card.height.takeIf { it > 0 } ?: cardH)
+            val to = if (open) cardRect(cardH) else pillRect()
+            val r0 = if (open) pillH / 2f else dpf(30f)
+            val r1 = if (open) dpf(30f) else pillH / 2f
+            val clip = android.graphics.Rect()
+            if (open) {
+                card.visibility = android.view.View.VISIBLE
+                card.alpha = 0f
+                card.scaleX = 1f; card.scaleY = 1f
+                card.background?.alpha = 0
+            } else {
+                setTouchable(false)
+            }
+            root.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
             morph = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = if (open) 340L else 280L
-                interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                duration = if (open) 420L else 340L
+                interpolator = android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f)
                 addUpdateListener { va ->
                     val f = va.animatedValue as Float
-                    params.width = (w0 + (w1 - w0) * f).toInt()
-                    params.height = (h0 + (h1 - h0) * f).toInt()
-                    params.y = (y0 + (y1 - y0) * f).toInt()
-                    shell.cornerRadius = r0 + (r1 - r0) * f
-                    try { wm.updateViewLayout(root, params) } catch (_: Exception) { cancel() }
+                    shapeRect.set(
+                        from.left + (to.left - from.left) * f, from.top + (to.top - from.top) * f,
+                        from.right + (to.right - from.right) * f, from.bottom + (to.bottom - from.bottom) * f
+                    )
+                    shapeRadius = r0 + (r1 - r0) * f
+                    shapeView.invalidate()
+                    val grown = if (open) f else 1f - f // 0 = pill, 1 = card
+                    pill.alpha = (1f - grown * 3f).coerceIn(0f, 1f)
+                    card.alpha = ((grown - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                    shapeRect.roundOut(clip)
+                    clip.offset(0, -cardTop)
+                    card.clipBounds = clip
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     private var cancelled = false
                     override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
                     override fun onAnimationEnd(animation: android.animation.Animator) {
+                        root.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
                         if (cancelled) return
-                        root.background = null
-                        val content = if (open) card else pill
-                        if (open) params.height = WindowManager.LayoutParams.WRAP_CONTENT
-                        try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
-                        content.visibility = android.view.View.VISIBLE
-                        content.scaleX = 1f; content.scaleY = 1f
-                        content.alpha = 0f
-                        content.animate().alpha(1f).setDuration(160).start()
+                        card.clipBounds = null
+                        if (open) {
+                            card.background?.alpha = 255
+                            shapeRect.setEmpty(); shapeView.invalidate()
+                            setTouchable(true)
+                        } else {
+                            card.visibility = android.view.View.GONE
+                            pill.alpha = 1f
+                            shapeRect.setEmpty(); shapeView.invalidate()
+                        }
                     }
                 })
                 start()
@@ -466,34 +536,30 @@ class FreakyAccessibilityService : AccessibilityService() {
         fun setExpanded(open: Boolean) {
             if (open == expanded) return
             expanded = open
-            morph?.cancel()
-            card.animate().cancel()
-            pill.animate().cancel()
-            if (!open && card.visibility == android.view.View.VISIBLE) {
-                // Let the card's content fade first, then shrink the shape back to the camera.
-                card.animate().alpha(0f).setDuration(90).withEndAction { if (!expanded) runMorph(false) }.start()
-            } else {
-                runMorph(open)
-            }
+            runMorph(open)
         }
         overlayExpand = { setExpanded(it) }
+        touchView.setOnClickListener { setExpanded(true) }
         pill.setOnClickListener { setExpanded(true) }
         close.setOnClickListener { setExpanded(false) }
         onSwipeUp = { if (confirm.visibility != android.view.View.VISIBLE) setExpanded(false) }
-        // Tapping anywhere else on the screen shrinks the island (unless it is asking something).
+        // Tapping anywhere else (outside the card) shrinks the island, unless it is asking something.
         root.setOnTouchListener { _, ev ->
-            if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE && expanded &&
-                confirm.visibility != android.view.View.VISIBLE
-            ) setExpanded(false)
-            false
+            val outside = ev.actionMasked == MotionEvent.ACTION_OUTSIDE ||
+                (ev.actionMasked == MotionEvent.ACTION_DOWN && ev.y > cardTop + card.height)
+            if (outside && expanded && confirm.visibility != android.view.View.VISIBLE) {
+                setExpanded(false)
+                true
+            } else false
         }
 
         wm.addView(root, params)
+        try { wm.addView(touchView, touchParams); overlayTouchView = touchView } catch (_: Exception) { }
         pill.pivotX = pillW / 2f
         pill.scaleX = 0.4f
         pill.alpha = 0f
-        pill.animate().scaleX(1f).alpha(1f).setDuration(360)
-            .setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+        pill.animate().scaleX(1f).alpha(1f).setDuration(320)
+            .setInterpolator(android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f)).start()
 
         // Elapsed time while Freaky works.
         val started = android.os.SystemClock.elapsedRealtime()
