@@ -36,45 +36,73 @@ class FreakyPreferenceManager(context: Context) {
         preferences.edit().putBoolean(KEY_WAKE_WORD_ENABLED, enabled).apply()
     }
 
+    // ---- API keys: encrypted with a key held in the Android Keystore (never leaves the phone) ----
+
+    private val secretAlias = "freaky_api_keys"
+
+    private fun secretKey(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(secretAlias, null) as? javax.crypto.SecretKey)?.let { return it }
+        val gen = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                secretAlias,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    private fun readSecret(name: String): String {
+        val enc = preferences.getString("${name}_enc", null)
+        if (!enc.isNullOrBlank()) {
+            return try {
+                val (iv, data) = enc.split(':').map { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+                val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                c.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+                String(c.doFinal(data), Charsets.UTF_8)
+            } catch (_: Exception) { "" }
+        }
+        // Older versions stored keys in plain text: move them into encrypted storage once.
+        val plain = preferences.getString(name, null)?.trim().orEmpty()
+        if (plain.isNotBlank()) writeSecret(name, plain)
+        return plain
+    }
+
+    private fun writeSecret(name: String, value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) {
+            preferences.edit().remove(name).remove("${name}_enc").apply()
+            return
+        }
+        try {
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey())
+            val enc = android.util.Base64.encodeToString(c.iv, android.util.Base64.NO_WRAP) + ":" +
+                android.util.Base64.encodeToString(c.doFinal(trimmed.toByteArray(Charsets.UTF_8)), android.util.Base64.NO_WRAP)
+            preferences.edit().putString("${name}_enc", enc).remove(name).apply()
+        } catch (_: Exception) {
+            preferences.edit().putString(name, trimmed).apply() // keystore unavailable: keep it working
+        }
+    }
+
     /** Returns the user-saved API key, falling back to local.properties BuildConfig if set. */
-    fun getGeminiApiKey(): String {
-        val stored = preferences.getString(KEY_GEMINI_API_KEY, null)?.trim().orEmpty()
-        return stored.ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
-    }
+    fun getGeminiApiKey(): String = readSecret(KEY_GEMINI_API_KEY).ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
 
-    fun hasCustomGeminiApiKey(): Boolean {
-        return !preferences.getString(KEY_GEMINI_API_KEY, null).isNullOrBlank()
-    }
+    fun hasCustomGeminiApiKey(): Boolean = readSecret(KEY_GEMINI_API_KEY).isNotBlank()
 
-    fun setGeminiApiKey(apiKey: String) {
-        val trimmed = apiKey.trim()
-        preferences.edit().apply {
-            if (trimmed.isEmpty()) {
-                remove(KEY_GEMINI_API_KEY)
-            } else {
-                putString(KEY_GEMINI_API_KEY, trimmed)
-            }
-        }.apply()
-    }
+    fun setGeminiApiKey(apiKey: String) = writeSecret(KEY_GEMINI_API_KEY, apiKey)
 
-    fun clearGeminiApiKey() {
-        preferences.edit().remove(KEY_GEMINI_API_KEY).apply()
-    }
+    fun clearGeminiApiKey() = writeSecret(KEY_GEMINI_API_KEY, "")
 
-    fun getBackupAiKey(): String {
-        return preferences.getString(KEY_BACKUP_AI_KEY, null)?.trim().orEmpty()
-    }
+    fun getBackupAiKey(): String = readSecret(KEY_BACKUP_AI_KEY)
 
-    fun setBackupAiKey(apiKey: String) {
-        val trimmed = apiKey.trim()
-        preferences.edit().apply {
-            if (trimmed.isEmpty()) remove(KEY_BACKUP_AI_KEY) else putString(KEY_BACKUP_AI_KEY, trimmed)
-        }.apply()
-    }
+    fun setBackupAiKey(apiKey: String) = writeSecret(KEY_BACKUP_AI_KEY, apiKey)
 
-    fun clearBackupAiKey() {
-        preferences.edit().remove(KEY_BACKUP_AI_KEY).apply()
-    }
+    fun clearBackupAiKey() = writeSecret(KEY_BACKUP_AI_KEY, "")
 
     // Save the user's preferred app
     fun setPreferredApp(category: String, app: FreakyApp) {

@@ -52,6 +52,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -125,15 +129,69 @@ fun FreakyHomeScreen(
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingImage by remember { mutableStateOf<android.net.Uri?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(1400); toast = null } }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            // Keep access after restarts where the picker allows it, so the thumbnail stays in history.
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            pendingImage = uri
+        }
+    }
+
     fun send() {
         val text = inputText.trim()
-        if (text.isBlank() || controller.isThinking) return
+        val image = pendingImage
+        if ((text.isBlank() && image == null) || controller.isThinking) return
         inputText = ""
+        pendingImage = null
         focusManager.clearFocus()
-        controller.submit(text)
+        if (image != null) controller.submitImage(text, image) else controller.submit(text)
+    }
+
+    fun onMessageAction(msg: FreakyChatMessage, action: MessageAction) {
+        when (action) {
+            MessageAction.Copy -> {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Freaky", msg.text))
+                toast = "Copied"
+            }
+            MessageAction.Share -> runCatching {
+                context.startActivity(
+                    android.content.Intent.createChooser(
+                        android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, msg.text),
+                        null
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            MessageAction.ReadAloud -> controller.speakText(msg.text)
+            MessageAction.Retry -> controller.retry(msg)
+            MessageAction.Edit -> inputText = msg.text
+        }
     }
 
     AuroraBackground(intensity = if (controller.isListening) 1.4f else 1f) {
+        // Small "Copied" confirmation that drops in under the header and fades away.
+        AnimatedVisibility(
+            visible = toast != null,
+            enter = fadeIn(tween(160)) + androidx.compose.animation.slideInVertically(tween(220)) { -it },
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 70.dp).zIndex(10f)
+        ) {
+            Row(
+                Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0xFF1B2338)).border(1.dp, FreakyColors.Stroke, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FreakyIconView(FreakyIcon.Check, FreakyColors.Success, 14.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(toast.orEmpty(), color = FreakyColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         Column(
             Modifier
                 .fillMaxSize()
@@ -196,7 +254,7 @@ fun FreakyHomeScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(messages, key = { it.id }) { msg ->
-                                AppearAnimated(Modifier.animateItem()) { MessageBubble(msg) }
+                                AppearAnimated(Modifier.animateItem()) { MessageBubble(msg) { a -> onMessageAction(msg, a) } }
                             }
                             if (controller.isListening && controller.partialTranscript.isNotBlank()) {
                                 item(key = "live") {
@@ -234,7 +292,53 @@ fun FreakyHomeScreen(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     )
                 }
+                // Android switches Device control off after some updates; say so instead of failing quietly.
+                var deviceControlOn by remember { mutableStateOf(true) }
+                val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(owner) {
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                        if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            deviceControlOn = com.freaky.assistant.FreakySystemActions.isAccessibilityEnabled(context)
+                        }
+                    }
+                    owner.lifecycle.addObserver(obs)
+                    onDispose { owner.lifecycle.removeObserver(obs) }
+                }
+                AnimatedVisibility(visible = !deviceControlOn && com.freaky.assistant.FreakyPreferenceManager(context).isOnboarded()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(18.dp))
+                            .background(FreakyColors.Warning.copy(alpha = 0.10f))
+                            .border(1.dp, FreakyColors.Warning.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
+                            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Device control is off, so I can't tap in apps.", color = FreakyColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        FreakyButton("Turn on", FreakyButtonStyle.Primary) {
+                            com.freaky.assistant.FreakySystemActions.openAccessibilitySettings(context)
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = pendingImage != null) {
+                    val thumb = rememberThumbnail(pendingImage?.toString().orEmpty(), 240)
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(18.dp)).background(FreakyColors.Glass).padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (thumb != null) androidx.compose.foundation.Image(
+                            thumb, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text("Picture attached. Ask about it, or just send.", color = FreakyColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        GlassIconButton(FreakyIcon.Close, "Remove picture", size = 32.dp, tint = FreakyColors.TextSecondary) { pendingImage = null }
+                    }
+                }
                 FreakyInputBar(
+                    hasAttachment = pendingImage != null,
+                    onAttach = {
+                        picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
                     text = inputText,
                     onTextChange = { inputText = it },
                     isThinking = controller.isThinking,
@@ -379,42 +483,136 @@ fun AppearAnimated(modifier: Modifier = Modifier, content: @Composable () -> Uni
     ) { content() }
 }
 
+enum class MessageAction { Copy, Share, ReadAloud, Retry, Edit }
+
+/** URLs and phone numbers in [text] become tappable links. */
+private fun linkify(text: String, linkColor: Color): androidx.compose.ui.text.AnnotatedString {
+    val pattern = Regex("""(https?://[^\s]+|www\.[^\s]+|\+?\d[\d -]{7,}\d)""")
+    val style = androidx.compose.ui.text.TextLinkStyles(
+        androidx.compose.ui.text.SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+    )
+    return androidx.compose.ui.text.buildAnnotatedString {
+        var last = 0
+        pattern.findAll(text).forEach { m ->
+            append(text.substring(last, m.range.first))
+            val raw = m.value.trimEnd('.', ',', ')')
+            val url = when {
+                raw.startsWith("http") -> raw
+                raw.startsWith("www.") -> "https://$raw"
+                else -> "tel:" + raw.filter { it.isDigit() || it == '+' }
+            }
+            withLink(androidx.compose.ui.text.LinkAnnotation.Url(url, style)) { append(raw) }
+            append(m.value.substring(raw.length))
+            last = m.range.last + 1
+        }
+        append(text.substring(last))
+    }
+}
+
+/** A downscaled picture from a content:// address, decoded off the main thread. */
 @Composable
-fun MessageBubble(message: FreakyChatMessage) {
+fun rememberThumbnail(uri: String, maxPx: Int = 720): androidx.compose.ui.graphics.ImageBitmap? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val state = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri) {
+        value = if (uri.isBlank()) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val u = android.net.Uri.parse(uri)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
+                context.contentResolver.openInputStream(u)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                }?.asImageBitmap()
+            } catch (_: Exception) { null }
+        }
+    }
+    return state.value
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun MessageBubble(message: FreakyChatMessage, onAction: ((MessageAction) -> Unit)? = null) {
+    var menu by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val longPress = if (onAction == null) Modifier else Modifier.combinedClickable(
+        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+        indication = null,
+        onClick = {},
+        onLongClick = {
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            menu = true
+        }
+    )
+    val actions = if (message.isUser) listOf(MessageAction.Copy to "Copy", MessageAction.Share to "Share", MessageAction.Edit to "Edit and resend")
+    else listOf(MessageAction.Copy to "Copy", MessageAction.Share to "Share", MessageAction.ReadAloud to "Read aloud", MessageAction.Retry to "Retry")
+    val menuView: @Composable () -> Unit = {
+        androidx.compose.material3.DropdownMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            shape = RoundedCornerShape(18.dp),
+            containerColor = Color(0xFF151B2C),
+            border = androidx.compose.foundation.BorderStroke(1.dp, FreakyColors.Stroke)
+        ) {
+            actions.forEach { (action, label) ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(label, color = FreakyColors.TextPrimary, fontSize = 14.sp) },
+                    onClick = { menu = false; onAction?.invoke(action) }
+                )
+            }
+        }
+    }
     if (message.isUser) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box(
-                Modifier
-                    .widthIn(max = 300.dp)
-                    .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
-                    .background(FreakyColors.UserBubble)
-                    .padding(horizontal = 16.dp, vertical = 11.dp)
-            ) {
-                Text(message.text, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+            Column(horizontalAlignment = Alignment.End) {
+                val thumb = rememberThumbnail(message.imageUri)
+                if (thumb != null) {
+                    androidx.compose.foundation.Image(
+                        thumb, contentDescription = "Attached picture",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.padding(bottom = 6.dp).size(width = 200.dp, height = 150.dp).clip(RoundedCornerShape(18.dp)).then(longPress)
+                    )
+                }
+                if (message.text.isNotBlank()) Box {
+                    Box(
+                        Modifier
+                            .widthIn(max = 300.dp)
+                            .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+                            .then(longPress)
+                            .background(FreakyColors.UserBubble)
+                            .padding(horizontal = 16.dp, vertical = 11.dp)
+                    ) {
+                        Text(linkify(message.text, Color(0xFFDDF3FF)), color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+                    }
+                    menuView()
+                }
             }
         }
     } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             AssistantMark(Modifier.padding(top = 2.dp))
             Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp))
-                    .background(if (message.isError) FreakyColors.Danger.copy(alpha = 0.10f) else FreakyColors.Glass)
-                    .border(
-                        1.dp,
-                        if (message.isError) FreakyColors.Danger.copy(alpha = 0.35f) else FreakyColors.Stroke,
-                        RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)
+            Box(Modifier.weight(1f, fill = false)) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp))
+                        .then(longPress)
+                        .background(if (message.isError) FreakyColors.Danger.copy(alpha = 0.10f) else FreakyColors.Glass)
+                        .border(
+                            1.dp,
+                            if (message.isError) FreakyColors.Danger.copy(alpha = 0.35f) else FreakyColors.Stroke,
+                            RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)
+                        )
+                        .padding(horizontal = 15.dp, vertical = 11.dp)
+                ) {
+                    Text(
+                        linkify(message.text, FreakyColors.Cyan),
+                        color = if (message.isError) Color(0xFFFFC2C8) else FreakyColors.TextPrimary,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp
                     )
-                    .padding(horizontal = 15.dp, vertical = 11.dp)
-            ) {
-                Text(
-                    message.text,
-                    color = if (message.isError) Color(0xFFFFC2C8) else FreakyColors.TextPrimary,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp
-                )
+                }
+                menuView()
             }
         }
     }
@@ -523,7 +721,9 @@ fun FreakyInputBar(
     micLevel: Float,
     onSend: () -> Unit,
     onMic: () -> Unit,
-    onFocusChange: (Boolean) -> Unit = {}
+    onFocusChange: (Boolean) -> Unit = {},
+    onAttach: (() -> Unit)? = null,
+    hasAttachment: Boolean = false
 ) {
     val t = rememberInfiniteTransition(label = "inputBar")
     val idlePulse by t.animateFloat(0.94f, 1.06f, infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "idle")
@@ -547,9 +747,22 @@ fun FreakyInputBar(
                 Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.42f), blue.copy(alpha = 0.35f), ice.copy(alpha = 0.15f))),
                 RoundedCornerShape(30.dp)
             )
-            .padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = if (onAttach != null) 8.dp else 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.Bottom
     ) {
+        if (onAttach != null) {
+            Box(
+                Modifier.size(46.dp).clip(CircleShape).pressable(onClick = onAttach),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
+                    val w = 2.dp.toPx()
+                    drawLine(FreakyColors.Ice, androidx.compose.ui.geometry.Offset(size.width / 2, 0f), androidx.compose.ui.geometry.Offset(size.width / 2, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(FreakyColors.Ice, androidx.compose.ui.geometry.Offset(0f, size.height / 2), androidx.compose.ui.geometry.Offset(size.width, size.height / 2), w, androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+        }
         Box(Modifier.weight(1f).heightIn(min = 46.dp), contentAlignment = Alignment.CenterStart) {
             BasicTextField(
                 value = text,
@@ -612,7 +825,7 @@ fun FreakyInputBar(
             }
         }
         Spacer(Modifier.width(6.dp))
-        SendButton(enabled = !isThinking && text.isNotBlank(), onClick = onSend)
+        SendButton(enabled = !isThinking && (text.isNotBlank() || hasAttachment), onClick = onSend)
     }
 }
 

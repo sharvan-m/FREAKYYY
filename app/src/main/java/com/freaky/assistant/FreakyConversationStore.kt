@@ -9,7 +9,10 @@ data class FreakyConversation(
     val id: Long,
     val title: String,
     val updatedAt: Long,
-    val messages: List<FreakyChatMessage>
+    val messages: List<FreakyChatMessage>,
+    val pinned: Boolean = false,
+    /** True once the user renamed it, so automatic AI titles leave it alone. */
+    val userTitled: Boolean = false
 )
 
 /**
@@ -20,8 +23,9 @@ class FreakyConversationStore(context: Context) {
 
     private val file = File(context.applicationContext.filesDir, "conversations.json")
 
+    /** Pinned chats first, then newest first. */
     fun listConversations(): List<FreakyConversation> =
-        readAll().sortedByDescending { it.updatedAt }
+        readAll().sortedWith(compareByDescending<FreakyConversation> { it.pinned }.thenByDescending { it.updatedAt })
 
     fun load(id: Long): FreakyConversation? = readAll().firstOrNull { it.id == id }
 
@@ -36,22 +40,40 @@ class FreakyConversationStore(context: Context) {
 
         val computed = titleFor(keep)
         val title = if (forceAutoTitle || existingTitle.isBlank()) computed else existingTitle
+        val all = readAll()
+        val previous = all.firstOrNull { it.id == id }
         val conversation = FreakyConversation(
             id = id,
-            title = title,
+            title = if (previous?.userTitled == true) previous.title else title,
             updatedAt = System.currentTimeMillis(),
-            messages = keep
+            messages = keep,
+            pinned = previous?.pinned == true,
+            userTitled = previous?.userTitled == true
         )
-        val others = readAll().filterNot { it.id == id }
-        writeAll((others + conversation).sortedByDescending { it.updatedAt }.take(MAX_CONVERSATIONS))
+        val others = all.filterNot { it.id == id }
+        writeAll(
+            (others + conversation)
+                .sortedWith(compareByDescending<FreakyConversation> { it.pinned }.thenByDescending { it.updatedAt })
+                .take(MAX_CONVERSATIONS)
+        )
         return conversation
     }
 
-    fun rename(id: Long, newTitle: String) {
+    fun rename(id: Long, newTitle: String, byUser: Boolean = false) {
         val clean = newTitle.trim()
         if (clean.isBlank()) return
-        writeAll(readAll().map { if (it.id == id) it.copy(title = clean) else it })
+        writeAll(readAll().map {
+            when {
+                it.id != id -> it
+                byUser -> it.copy(title = clean, userTitled = true)
+                it.userTitled -> it // never overwrite a name the user chose
+                else -> it.copy(title = clean)
+            }
+        })
     }
+
+    fun setPinned(id: Long, pinned: Boolean) =
+        writeAll(readAll().map { if (it.id == id) it.copy(pinned = pinned) else it })
 
     fun delete(id: Long) = writeAll(readAll().filterNot { it.id == id })
 
@@ -74,7 +96,8 @@ class FreakyConversationStore(context: Context) {
                                     id = mo.optLong("id", m.toLong() + 1),
                                     isUser = mo.optBoolean("isUser"),
                                     text = mo.optString("text"),
-                                    isError = mo.optBoolean("isError")
+                                    isError = mo.optBoolean("isError"),
+                                    imageUri = mo.optString("image")
                                 )
                             )
                         }
@@ -85,7 +108,9 @@ class FreakyConversationStore(context: Context) {
                                 id = obj.optLong("id"),
                                 title = obj.optString("title").ifBlank { "New chat" },
                                 updatedAt = obj.optLong("updatedAt"),
-                                messages = msgs
+                                messages = msgs,
+                                pinned = obj.optBoolean("pinned"),
+                                userTitled = obj.optBoolean("userTitled")
                             )
                         )
                     }
@@ -108,6 +133,7 @@ class FreakyConversationStore(context: Context) {
                             .put("isUser", m.isUser)
                             .put("text", m.text)
                             .put("isError", m.isError)
+                            .apply { if (m.imageUri.isNotBlank()) put("image", m.imageUri) }
                     )
                 }
                 array.put(
@@ -116,6 +142,8 @@ class FreakyConversationStore(context: Context) {
                         .put("title", convo.title)
                         .put("updatedAt", convo.updatedAt)
                         .put("messages", msgArray)
+                        .put("pinned", convo.pinned)
+                        .put("userTitled", convo.userTitled)
                 )
             }
             file.writeText(array.toString())

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -60,7 +61,9 @@ fun FreakyHistoryScreen(
     currentId: Long,
     onOpen: (FreakyConversation) -> Unit,
     onDelete: (FreakyConversation) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onTogglePin: (FreakyConversation) -> Unit = {},
+    onRename: (FreakyConversation, String) -> Unit = { _, _ -> }
 ) {
     BackHandler { onBack() }
     var query by remember { mutableStateOf("") }
@@ -73,7 +76,12 @@ fun FreakyHistoryScreen(
             c.title.contains(q, true) || c.messages.any { it.text.contains(q, true) }
         }
     }
-    val groups = remember(filtered) { filtered.groupBy { dayBucket(it.updatedAt) } }
+    var actionsFor by remember { mutableStateOf<Long?>(null) }
+    val groups = remember(filtered) {
+        val pinned = filtered.filter { it.pinned }
+        (if (pinned.isEmpty()) emptyMap() else mapOf("Pinned" to pinned)) +
+            filtered.filterNot { it.pinned }.groupBy { dayBucket(it.updatedAt) }
+    }
 
     AuroraBackground(intensity = 0.7f) {
         Column(
@@ -141,6 +149,10 @@ fun FreakyHistoryScreen(
                                             isCurrent = convo.id == currentId,
                                             confirmingDelete = confirmDeleteId == convo.id,
                                             onOpen = { onOpen(convo) },
+                                            showActions = actionsFor == convo.id,
+                                            onLongPress = { actionsFor = if (actionsFor == convo.id) null else convo.id },
+                                            onTogglePin = { actionsFor = null; onTogglePin(convo) },
+                                            onRename = { t -> actionsFor = null; onRename(convo, t) },
                                             onAskDelete = { confirmDeleteId = convo.id },
                                             onCancelDelete = { confirmDeleteId = null },
                                             onConfirmDelete = {
@@ -159,6 +171,7 @@ fun FreakyHistoryScreen(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationCard(
     convo: FreakyConversation,
@@ -167,16 +180,29 @@ private fun ConversationCard(
     onOpen: () -> Unit,
     onAskDelete: () -> Unit,
     onCancelDelete: () -> Unit,
-    onConfirmDelete: () -> Unit
+    onConfirmDelete: () -> Unit,
+    showActions: Boolean = false,
+    onLongPress: () -> Unit = {},
+    onTogglePin: () -> Unit = {},
+    onRename: (String) -> Unit = {}
 ) {
     val shape = RoundedCornerShape(20.dp)
+    var renaming by remember(showActions) { mutableStateOf(false) }
+    var newName by remember(showActions) { mutableStateOf(convo.title) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val preview = convo.messages.lastOrNull { !it.isUser && !it.isError }?.text
         ?: convo.messages.lastOrNull()?.text.orEmpty()
     Column(
         Modifier
             .fillMaxWidth()
-            .pressable(onClick = onOpen)
             .clip(shape)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = {
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            )
             // The open chat is just a touch lighter - no outline, no dot.
             .background(if (isCurrent) Color(0x1FFFFFFF) else Color(0x0FFFFFFF))
             .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)
@@ -213,6 +239,20 @@ private fun ConversationCard(
             Spacer(Modifier.width(14.dp))
             AnimatedVisibility(visible = !confirmingDelete) {
                 GlassIconButton(FreakyIcon.Trash, "Delete chat", size = 36.dp, tint = FreakyColors.TextSecondary, onClick = onAskDelete)
+            }
+        }
+        AnimatedVisibility(visible = showActions && !confirmingDelete) {
+            if (renaming) {
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SearchField(newName, { newName = it.take(60) }, "Chat name", Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    FreakyButton("Save", FreakyButtonStyle.Primary) { if (newName.isNotBlank()) onRename(newName.trim()) }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FreakyButton(if (convo.pinned) "Unpin" else "Pin", FreakyButtonStyle.Secondary, onClick = onTogglePin)
+                    FreakyButton("Rename", FreakyButtonStyle.Secondary) { renaming = true }
+                }
             }
         }
         AnimatedVisibility(visible = confirmingDelete) {

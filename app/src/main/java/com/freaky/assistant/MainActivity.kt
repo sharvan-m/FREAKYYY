@@ -187,7 +187,15 @@ private fun FreakyApp(
                             controller.deleteConversation(convo.id)
                             historyTick++
                         },
-                        onBack = { screen = Screen.Home }
+                        onBack = { screen = Screen.Home },
+                        onTogglePin = { convo ->
+                            controller.setPinned(convo.id, !convo.pinned)
+                            historyTick++
+                        },
+                        onRename = { convo, title ->
+                            controller.renameConversation(convo.id, title)
+                            historyTick++
+                        }
                     )
                     Screen.Settings -> FreakySettingsScreen(
                         appManager = appManager,

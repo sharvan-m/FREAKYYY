@@ -1,0 +1,1 @@
+Long-press messages to copy, share, read aloud, retry or edit; attach a picture and ask about it; tappable links and numbers; pin and rename chats; API keys encrypted on the phone; a banner when Device control is off.

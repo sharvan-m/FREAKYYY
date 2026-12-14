@@ -4,7 +4,7 @@
 
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts`.
 2. `./gradlew assembleRelease` (needs `keystore.properties`, never committed).
-3. Copy `app/build/outputs/apk/release/app-release.apk` to `assets/Freaky.apk`, update the
+3. Copy `app/build/outputs/apk/release/app-release.apk` to `assets/Freaky-v<version>.apk`, update the
    version, size and SHA-256 in `README.md`, add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`.
 4. Commit, push, and optionally create a GitHub Release with the same APK attached.
 

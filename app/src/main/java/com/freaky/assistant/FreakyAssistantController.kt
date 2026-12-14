@@ -363,8 +363,8 @@ class FreakyAssistantController(
 
     // ---- Output -----------------------------------------------------------------------------
 
-    private fun appendMessage(isUser: Boolean, text: String, isError: Boolean = false) {
-        messages.add(FreakyChatMessage(id = nextMessageId++, isUser = isUser, text = text, isError = isError))
+    private fun appendMessage(isUser: Boolean, text: String, isError: Boolean = false, imageUri: String = "") {
+        messages.add(FreakyChatMessage(id = nextMessageId++, isUser = isUser, text = text, isError = isError, imageUri = imageUri))
         persist()
     }
 
@@ -441,6 +441,71 @@ class FreakyAssistantController(
     // ---- Conversations ----------------------------------------------------------------------
 
     /** Saves the current thread (if any) and starts an empty one. */
+    /** Reads [text] aloud (message menu "Read aloud"). */
+    fun speakText(text: String) {
+        speaker.stop()
+        speaker.speak(FreakyLanguage.split(text).second.ifBlank { text })
+    }
+
+    /** Asks again with the user message that led to [reply]. */
+    fun retry(reply: FreakyChatMessage) {
+        if (isThinking) return
+        val idx = messages.indexOfFirst { it.id == reply.id }
+        val question = messages.take(if (idx < 0) messages.size else idx).lastOrNull { it.isUser && it.imageUri.isBlank() }?.text ?: return
+        submit(question)
+    }
+
+    fun renameConversation(id: Long, title: String) {
+        conversationStore.rename(id, title, byUser = true)
+        if (id == conversationId) conversationTitle = title.trim()
+    }
+
+    fun setPinned(id: Long, pinned: Boolean) = conversationStore.setPinned(id, pinned)
+
+    /** Sends a picture from the gallery with an optional question, answered by Gemini vision. */
+    fun submitImage(question: String, uri: android.net.Uri) {
+        if (isThinking) return
+        val q = question.trim()
+        appendMessage(isUser = true, text = q, imageUri = uri.toString())
+        val apiKey = preferenceManager.getGeminiApiKey()
+        if (apiKey.isBlank()) {
+            respond("Add a Gemini API key in Settings so I can look at pictures.", isError = true)
+            return
+        }
+        startWork("Looking at the picture...") {
+            val b64 = withContext(Dispatchers.IO) { loadImageBase64(uri) }
+            if (b64 == null) {
+                respond("I couldn't open that picture. Try another one.", isError = true)
+                return@startWork
+            }
+            val answer = FreakyGeminiClient.askAboutImage(q, b64, apiKey, preferenceManager.getBackupAiKey())
+            if (answer == null) respond("I couldn't read that picture right now. Try again in a moment.", isError = true)
+            else {
+                val (display, speech) = FreakyLanguage.split(answer)
+                respond(display, spoken = speech.ifBlank { display })
+            }
+        }
+    }
+
+    private fun loadImageBase64(uri: android.net.Uri): String? = try {
+        val resolver = appContext.contentResolver
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1280) sample *= 2
+        val bmp = resolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+        bmp?.let {
+            val out = java.io.ByteArrayOutputStream()
+            it.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+            it.recycle()
+            android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     fun newConversation() {
         stop("newConversation")
         pending = null
@@ -495,7 +560,7 @@ class FreakyAssistantController(
                         preferenceManager.getBackupAiKey()
                     )
                 }
-                if (!title.isNullOrBlank() && id == conversationId) {
+                if (!title.isNullOrBlank() && id == conversationId && conversationStore.load(id)?.userTitled != true) {
                     conversationTitle = title
                     aiTitled = true
                     conversationStore.rename(id, title)
@@ -572,8 +637,9 @@ class FreakyAssistantController(
         if (resumeRecent) {
             scope.launch {
                 val recent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    conversationStore.listConversations().firstOrNull()
-                        ?.takeIf { System.currentTimeMillis() - it.updatedAt < 30 * 60_000L }
+                    // the newest chat, not a pinned one that is listed first
+                    conversationStore.listConversations().maxByOrNull { it.updatedAt }
+                    ?.takeIf { System.currentTimeMillis() - it.updatedAt < 30 * 60_000L }
                 }
                 if (recent != null && messages.isEmpty()) openConversation(recent)
             }

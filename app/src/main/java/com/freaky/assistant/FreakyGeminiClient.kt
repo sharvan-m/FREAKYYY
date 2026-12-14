@@ -17,7 +17,9 @@ data class FreakyChatMessage(
     val id: Long,
     val isUser: Boolean,
     val text: String,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    /** content:// of a picture the user attached to this message, or "". */
+    val imageUri: String = ""
 )
 
 sealed class GeminiRouteResult {
@@ -754,6 +756,24 @@ Rules:
             } else {
                 executeBackupProvider(backupApiKey, payload, instruction, prompt, jsonMode = false)
             }
+            (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
+        }
+
+    /** Answers a question about a picture the user attached in chat. */
+    suspend fun askAboutImage(question: String, imageBase64: String, apiKey: String, backupApiKey: String = ""): String? =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank()) return@withContext null
+            val q = question.ifBlank { "What is in this image?" }
+            val prompt = "The user attached this image and says: \"$q\". Answer directly and naturally. " +
+                "Keep it short (1-4 sentences) unless they ask you to read or transcribe text, then give the full text. " +
+                FreakyLanguage.routingRule(q)
+            val payload = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
+                    .put(JSONObject().put("text", prompt))
+                    .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", imageBase64))))))
+                .put("generationConfig", JSONObject().put("temperature", 0.3).put("maxOutputTokens", 900))
+                .toString()
+            val outcome = executeWithFailover(apiKey, backupApiKey, payload, q, prompt)
             (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
         }
 
