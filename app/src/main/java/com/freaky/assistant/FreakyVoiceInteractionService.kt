@@ -110,7 +110,8 @@ class FreakyVoiceInteractionSession(context: Context) :
         savedStateController.performAttach()
         savedStateController.performRestore(null)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
-        // Never open with the keyboard up; it pushed the listening bar to mid-screen.
+        // Never open with the keyboard up. The overlay measures how much the keyboard covers it
+        // (keyboardLift), so a resized window is not lifted a second time.
         window?.window?.setSoftInputMode(
             android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE

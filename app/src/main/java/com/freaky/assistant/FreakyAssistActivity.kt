@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +54,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -313,7 +314,7 @@ fun FreakyAssistOverlay(
             Modifier
                 .navigationBarsPadding()
                 .displayCutoutPadding()
-                .imePadding()
+                .keyboardLift()
                 .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 22.dp)
                 .widthIn(max = 640.dp)
                 .fillMaxWidth()
@@ -632,4 +633,28 @@ fun VoiceOrb(size: androidx.compose.ui.unit.Dp, energy: Float, spinning: Boolean
             center = Offset(c.x - r * 0.18f, c.y - r * 0.2f)
         )
     }
+}
+
+/**
+ * Lifts content above the keyboard by exactly the part of the keyboard that covers this window.
+ * Some windows (the power-button session) are resized by Android when the keyboard opens and some
+ * are not; plain imePadding lifted the resized one twice, to the top of the screen.
+ */
+@Composable
+private fun Modifier.keyboardLift(): Modifier {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val ime = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
+    var bottomGap by remember { mutableIntStateOf(0) }
+    return this
+        .onGloballyPositioned {
+            val root = view.rootView
+            val loc = IntArray(2)
+            root.getLocationOnScreen(loc)
+            val wm = view.context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+            val screenH = if (android.os.Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.height()
+            else view.resources.displayMetrics.heightPixels
+            bottomGap = (screenH - (loc[1] + root.height)).coerceAtLeast(0)
+        }
+        .padding(bottom = with(density) { (ime - bottomGap).coerceAtLeast(0).toDp() })
 }

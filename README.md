@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest"><img src="https://img.shields.io/badge/version-2.11-8E7CFF?style=flat-square" alt="Version 2.11"></a>
+  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest"><img src="https://img.shields.io/badge/version-2.12-8E7CFF?style=flat-square" alt="Version 2.12"></a>
   <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"></a>
   <a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2"></a>
   <a href="https://developer.android.com/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose"></a>
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky-v2.11.apk"><b>⬇ Download APK (v2.11, 42 MB)</b></a>
+  <a href="https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky-v2.12.apk"><b>⬇ Download APK (v2.12, 42 MB)</b></a>
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@ Freaky:  I found 3 contacts named Arun. Which one?
 
 ## Download
 
-**[Download Freaky v2.11 (APK, 42 MB)](https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky-v2.11.apk)**
+**[Download Freaky v2.12 (APK, 42 MB)](https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky-v2.12.apk)**
 
 One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- and 64-bit).
 
@@ -67,7 +67,7 @@ One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- a
 The APK is signed with the project's own release key and contains no API key; you paste your
 own free Gemini key during setup.
 
-SHA-256: `82b97e12b83ce6c03bfcc4d6251818bc90da97a8109b612060b7b3543a3fed3a`
+SHA-256: `18ea7370c60c07ef97de49dea3ec19fe5d720f9303e1f8c3965591f9a85ec756`
 
 ## Table of contents
 
