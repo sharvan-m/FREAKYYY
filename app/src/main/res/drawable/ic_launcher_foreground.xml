@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Freaky mark: three slanted blades of light (a stem and two forward blades, separated by
-  small gaps) inside an orbit ring. It suggests an "F" without being the letter.
+  Freaky mark: a bold geometric F whose middle arm is a live voice waveform (Freaky listens),
+  inside the gradient orbit ring with a spark.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -20,11 +20,8 @@
         </aapt:attr>
     </path>
 
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M68.6,31.8 A27,27 0 1,0 79.6,46.4"
-        android:strokeLineCap="round"
-        android:strokeWidth="3">
+    <path android:fillColor="#00000000" android:pathData="M68.6,31.8 A27,27 0 1,0 79.6,46.4"
+        android:strokeLineCap="round" android:strokeWidth="2.6">
         <aapt:attr name="android:strokeColor">
             <gradient android:startX="28" android:startY="80" android:endX="80" android:endY="28" android:type="linear">
                 <item android:color="#FFFF7AD9" android:offset="0.0" />
@@ -34,33 +31,28 @@
             </gradient>
         </aapt:attr>
     </path>
+    <path android:fillColor="#FFC5F4FF" android:pathData="M75,37m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0" />
 
-    <path android:fillColor="#FFC5F4FF" android:pathData="M75,37m-2.4,0a2.4,2.4 0,1 1,4.8 0a2.4,2.4 0,1 1,-4.8 0" />
-
-    <path android:pathData="M44,36 L51,36 L46,72 L39,72 Z">
+    <!-- F: stem + top bar -->
+    <path android:pathData="M42,34 L68,34 A4,4 0 0,1 68,42 L46,42 L46,70 A4,4 0 0,1 38,70 L38,38 A4,4 0 0,1 42,34 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:startX="45" android:startY="36" android:endX="42" android:endY="72" android:type="linear">
-                <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FFBDEBFF" android:offset="0.5" />
-                <item android:color="#FF5CE1FF" android:offset="1.0" />
+            <gradient android:startX="38" android:startY="74" android:endX="72" android:endY="34" android:type="linear">
+                <item android:color="#FF5CE1FF" android:offset="0.0" />
+                <item android:color="#FFFFFFFF" android:offset="0.55" />
+                <item android:color="#FFBDEBFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <path android:pathData="M54,36 L72,36 L70,43 L52,43 Z">
+    <!-- Middle arm = voice waveform -->
+    <path android:pathData="M51,48 a2,2 0 0,1 4,0 L55,60 a2,2 0 0,1 -4,0 Z
+        M57,45 a2,2 0 0,1 4,0 L61,63 a2,2 0 0,1 -4,0 Z
+        M63,49 a2,2 0 0,1 4,0 L67,59 a2,2 0 0,1 -4,0 Z
+        M69,51 a2,2 0 0,1 4,0 L73,57 a2,2 0 0,1 -4,0 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:startX="52" android:startY="40" android:endX="72" android:endY="40" android:type="linear">
-                <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FF8E7CFF" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <path android:pathData="M54,50 L66,50 L64,57 L52,57 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:startX="52" android:startY="53" android:endX="66" android:endY="53" android:type="linear">
-                <item android:color="#FFE8F6FF" android:offset="0.0" />
-                <item android:color="#FF3D8BFF" android:offset="1.0" />
+            <gradient android:startX="51" android:startY="54" android:endX="73" android:endY="54" android:type="linear">
+                <item android:color="#FF8E7CFF" android:offset="0.0" />
+                <item android:color="#FFFF7AD9" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

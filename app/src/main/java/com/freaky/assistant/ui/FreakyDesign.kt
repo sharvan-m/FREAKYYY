@@ -314,16 +314,24 @@ fun DrawScope.drawFreakyIcon(icon: FreakyIcon, tint: Color) {
             }
         }
         FreakyIcon.Logo -> {
-            // Freaky's mark: three slanted light blades - suggests an F without being the letter.
-            fun blade(vararg pts: Float) = Path().apply {
-                moveTo(pts[0] * s, pts[1] * s)
-                var i = 2
-                while (i < pts.size) { lineTo(pts[i] * s, pts[i + 1] * s); i += 2 }
-                close()
+            // Freaky's mark: a geometric F whose middle arm is a voice waveform.
+            fun x(v: Float) = (v - 30f) / 48f * s
+            val f = Path().apply {
+                moveTo(x(42f), x(34f)); lineTo(x(68f), x(34f))
+                quadraticTo(x(72f), x(34f), x(72f), x(38f)); quadraticTo(x(72f), x(42f), x(68f), x(42f))
+                lineTo(x(46f), x(42f)); lineTo(x(46f), x(70f))
+                quadraticTo(x(46f), x(74f), x(42f), x(74f)); quadraticTo(x(38f), x(74f), x(38f), x(70f))
+                lineTo(x(38f), x(38f)); quadraticTo(x(38f), x(34f), x(42f), x(34f)); close()
             }
-            drawPath(blade(0.292f, 0.125f, 0.4375f, 0.125f, 0.333f, 0.875f, 0.1875f, 0.875f), tint)
-            drawPath(blade(0.5f, 0.125f, 0.875f, 0.125f, 0.833f, 0.271f, 0.458f, 0.271f), tint)
-            drawPath(blade(0.5f, 0.417f, 0.75f, 0.417f, 0.708f, 0.5625f, 0.458f, 0.5625f), tint)
+            drawPath(f, tint)
+            listOf(Triple(53f, 46f, 62f), Triple(59f, 43f, 65f), Triple(65f, 47f, 61f), Triple(71f, 49f, 59f)).forEach { (cx, top, bottom) ->
+                drawRoundRect(
+                    tint,
+                    topLeft = Offset(x(cx - 2f), x(top)),
+                    size = Size(4f / 48f * s, (bottom - top) / 48f * s),
+                    cornerRadius = CornerRadius(2f / 48f * s)
+                )
+            }
         }
         FreakyIcon.Music -> {
             line(0.40f, 0.70f, 0.40f, 0.20f); line(0.40f, 0.20f, 0.78f, 0.14f); line(0.78f, 0.14f, 0.78f, 0.62f)
