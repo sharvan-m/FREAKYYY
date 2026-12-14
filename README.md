@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.6-8E7CFF?style=flat-square" alt="Version 2.6">
+  <img src="https://img.shields.io/badge/version-2.7-8E7CFF?style=flat-square" alt="Version 2.7">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2">
   <img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky.apk"><b>⬇ Download APK (v2.6, 42 MB)</b></a>
+  <a href="https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky.apk"><b>⬇ Download APK (v2.7, 42 MB)</b></a>
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@ Freaky:  I found 3 contacts named Arun. Which one?
 
 ## Download
 
-**[Download Freaky v2.6 (APK, 42 MB)](https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky.apk)**
+**[Download Freaky v2.7 (APK, 42 MB)](https://github.com/sharvan-m/FREAKYYY/raw/main/assets/Freaky.apk)**
 
 One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- and 64-bit).
 
@@ -67,7 +67,7 @@ One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- a
 The APK is signed with the project's own release key and contains no API key; you paste your
 own free Gemini key during setup.
 
-SHA-256: `94fed38aa1bb760dce4c272d8b96d55fe8b5812cb9f50111f3868b78172d9942`
+SHA-256: `f1bf47dafaabb908d1f8fcd3f09da8e15180b0680460a198131439d3eb743165`
 
 ## Table of contents
 
