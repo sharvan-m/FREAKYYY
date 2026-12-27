@@ -19,9 +19,13 @@ data class FreakyConversation(
  * Named chat threads persisted to disk, so past conversations survive app
  * restarts and can be reopened from the history screen.
  */
-class FreakyConversationStore(context: Context) {
+class FreakyConversationStore internal constructor(private val dir: File) {
 
-    private val file = File(context.applicationContext.filesDir, "conversations.json")
+    constructor(context: Context) : this(context.applicationContext.filesDir)
+
+    private val file = File(dir, "conversations.json")
+    /** The chats as they were one save earlier, used if the main file is ever damaged. */
+    private val previous = File(dir, "conversations.prev.json")
 
     /** Pinned chats first, then newest first. */
     fun listConversations(): List<FreakyConversation> =
@@ -34,9 +38,9 @@ class FreakyConversationStore(context: Context) {
         messages: List<FreakyChatMessage>,
         existingTitle: String = "",
         forceAutoTitle: Boolean = false
-    ): FreakyConversation? {
+    ): FreakyConversation? = synchronized(LOCK) {
         val keep = messages.filter { it.text.isNotBlank() }
-        if (keep.isEmpty()) return null
+        if (keep.isEmpty()) return@synchronized null
 
         val computed = titleFor(keep)
         val title = if (forceAutoTitle || existingTitle.isBlank()) computed else existingTitle
@@ -56,34 +60,63 @@ class FreakyConversationStore(context: Context) {
                 .sortedWith(compareByDescending<FreakyConversation> { it.pinned }.thenByDescending { it.updatedAt })
                 .take(MAX_CONVERSATIONS)
         )
-        return conversation
+        conversation
     }
 
     fun rename(id: Long, newTitle: String, byUser: Boolean = false) {
         val clean = newTitle.trim()
         if (clean.isBlank()) return
-        writeAll(readAll().map {
+        synchronized(LOCK) { writeAll(readAll().map {
             when {
                 it.id != id -> it
                 byUser -> it.copy(title = clean, userTitled = true)
                 it.userTitled -> it // never overwrite a name the user chose
                 else -> it.copy(title = clean)
             }
-        })
+        }) }
     }
 
-    fun setPinned(id: Long, pinned: Boolean) =
+    fun setPinned(id: Long, pinned: Boolean) = synchronized(LOCK) {
         writeAll(readAll().map { if (it.id == id) it.copy(pinned = pinned) else it })
+    }
 
-    fun delete(id: Long) = writeAll(readAll().filterNot { it.id == id })
+    fun delete(id: Long) = synchronized(LOCK) {
+        val (gone, kept) = readAll().partition { it.id == id }
+        writeAll(kept)
+        val stillUsed = kept.flatMap { c -> c.messages.map { it.imageUri } }.toSet()
+        gone.flatMap { c -> c.messages.map { it.imageUri } }.filter { it.isNotBlank() && it !in stillUsed }
+            .forEach { File(File(dir, PICTURES), it.substringAfterLast('/')).delete() }
+        // A deleted chat must not live on in the safety copy.
+        try {
+            if (previous.exists()) file.copyTo(previous, overwrite = true)
+        } catch (_: Exception) {
+            previous.delete()
+        }
+        Unit
+    }
+
+    /** Where pictures sent in chats are kept, so they still show after a restart. */
+    fun pictureFile(): File = File(File(dir, PICTURES).apply { mkdirs() }, "${System.currentTimeMillis()}.jpg")
 
     private fun titleFor(messages: List<FreakyChatMessage>) =
         FreakyConversationTitles.titleFor(messages)
 
-    private fun readAll(): List<FreakyConversation> {
-        if (!file.exists()) return emptyList()
+    /**
+     * Damaged chats are never treated as "no chats": the broken file is set aside, not overwritten,
+     * and the copy from one save earlier is used.
+     */
+    private fun readAll(): List<FreakyConversation> = synchronized(LOCK) {
+        if (file.exists()) {
+            parse(file)?.let { return@synchronized it }
+            val aside = File(dir, "conversations.broken-${System.currentTimeMillis()}.json")
+            if (!file.renameTo(aside)) file.copyTo(aside, overwrite = true)
+        }
+        if (previous.exists()) parse(previous).orEmpty() else emptyList()
+    }
+
+    private fun parse(source: File): List<FreakyConversation>? {
         return try {
-            val array = JSONArray(file.readText())
+            val array = JSONArray(source.readText())
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
@@ -117,7 +150,7 @@ class FreakyConversationStore(context: Context) {
                 }
             }
         } catch (_: Exception) {
-            emptyList()
+            null
         }
     }
 
@@ -146,13 +179,33 @@ class FreakyConversationStore(context: Context) {
                         .put("userTitled", convo.userTitled)
                 )
             }
-            file.writeText(array.toString())
+            // Written beside the real file and swapped in whole, so being killed halfway loses nothing.
+            val fresh = File(dir, "conversations.new.json")
+            java.io.FileOutputStream(fresh).use { out ->
+                out.write(array.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (file.exists()) file.copyTo(previous, overwrite = true)
+            java.nio.file.Files.move(
+                fresh.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+            removeUnusedPictures(conversations)
         } catch (_: Exception) {
         }
     }
 
+    private fun removeUnusedPictures(conversations: List<FreakyConversation>) {
+        val kept = conversations.flatMap { c -> c.messages.map { it.imageUri.substringAfterLast('/') } }.toSet()
+        val dayAgo = System.currentTimeMillis() - 24 * 60 * 60_000L
+        File(dir, PICTURES).listFiles()?.forEach { if (it.name !in kept && it.lastModified() < dayAgo) it.delete() }
+    }
+
     private companion object {
-        const val MAX_CONVERSATIONS = 100
+        const val MAX_CONVERSATIONS = 300
+        const val PICTURES = "pictures"
+        /** The app, the overlay and background titles all save here; one at a time. */
+        val LOCK = Any()
     }
 }
 

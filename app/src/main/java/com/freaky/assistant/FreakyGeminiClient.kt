@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,14 +54,15 @@ sealed class GeminiUiPlanResult {
  */
 object FreakyGeminiClient {
 
+    /** Quick ones first: a phone task needs many short answers, so a fast stand-in beats a big one. */
     private val FALLBACK_MODELS = listOf(
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3-flash-preview",
         "gemini-3.5-flash",
+        "gemini-flash-latest",
         "gemini-2.5-flash-lite",
         "gemini-2.5-flash",
-        "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-flash-latest",
         "gemini-2.0-flash"
     )
 
@@ -116,6 +118,11 @@ object FreakyGeminiClient {
 
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 12_000
+    /** One step of a phone task normally takes 1-3 s; past this a second model is asked as well. */
+    private const val STEP_PATIENCE_MS = 3_500L
+    private const val STEP_LIMIT_MS = 20_000L
+    /** Outlives a cancelled task, so Stop never has to wait for a slow answer. */
+    private val requestScope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
     private const val GROUNDED_READ_TIMEOUT_MS = 20_000
     private const val GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
     private const val GROQ_MODEL = "llama-3.3-70b-versatile"
@@ -198,7 +205,7 @@ Reply ONLY with a single valid JSON object:
   "y": integer 0..1000 (normalized vertical coordinate for "tap_xy", or optional tap-before-type when nodeIndex is -1, else -1),
   "text": string (text to type for "type", else ""),
   "direction": "up" | "down" | "left" | "right" (for "scroll"),
-  "appName": string (for "launch_app", app name to open; or for "open_settings": "data_usage"|"nfc"|"notification_history"|"bluetooth"|"wifi"|"extra_dim"|"developer"|"general"),
+  "appName": string (for "launch_app", app name to open; or for "open_settings": "data_usage"|"nfc"|"notification_history"|"bluetooth"|"wifi"|"battery"|"display"|"sound"|"storage"|"apps"|"location"|"date"|"extra_dim"|"developer"|"general"),
   "goalMet": boolean (true ONLY if the current screen already shows the goal's end state),
   "progress": string (max 20 words: "DONE: <parts finished> | LEFT: <parts remaining or 'nothing'>"),
   "reason": string (concise 4-10 word description of what you are doing right now, or final answer when action is "done"/"fail")
@@ -210,7 +217,7 @@ Rules:
 - GOAL CHECK FIRST, EVERY STEP: before choosing any action, look at the current screen and ask "is the user's goal already achieved here?". If yes, set "goalMet": true and "action": "done" with a one-line confirmation. Never take another action after the goal is met.
 - DO EXACTLY WHAT WAS ASKED, NOTHING MORE: never open posts, reels, stories, feeds, DMs, profiles, notifications or settings that the goal did not ask for, and never "explore" after finishing.
 - ACCOUNT SWITCHING (Instagram, YouTube, Gmail, etc.): open the account switcher, tap the requested account, then as soon as the app shows that account's username/name as the active account, return done. Do not tap anything else.
-- "My WhatsApp account" / "my own chat" / "message myself" means the chat with the user's own number, shown as "<name> (You)" or "Message yourself".
+- "My WhatsApp account" / "my own chat" / "message myself" means the chat with the user's own number, shown as "<name> (You)" or "Message yourself". A chat titled just "You" is a GROUP and is wrong, even if it is already open: go back and find the "(You)" chat before typing anything.
 - When a matching interactive [index] exists in the UI tree, prefer "click" with "nodeIndex".
 - PREFER DIRECT SHORTCUTS IN SETTINGS: When opening Wi-Fi Settings use {"action":"open_settings","appName":"wifi"}; when opening Developer Options / Wireless Debugging use {"action":"open_settings","appName":"developer"} directly instead of guessing search queries.
 - NEVER WANDER OR TAP UNRELATED SETTINGS: Only click, type, or toggle the EXACT setting requested in Goal. Never tap unrelated items (like Mock Modem, OEM unlocking, USB debugging, DSU Loader, or demo mode).
@@ -221,6 +228,7 @@ Rules:
 - Whenever the UI tree is empty, incomplete, or shows visual/game/image elements (e.g., Unity/Flutter canvas, buttons without text, animal/image quizzes), look at the screenshot and use "tap_xy" with normalized 0..1000 coordinates (0,0 = top-left; 1000,1000 = bottom-right).
 - If the screen belongs to another app and you haven't opened the target app yet, use "launch_app".
 - ALREADY THERE: if the screen already shows the page the goal asked to open, return done immediately. The Wireless debugging page shows "IP address & Port" and "Pair device with QR code"; Developer options shows "USB debugging". Never re-open a settings page you already opened in this task.
+- TEXT BOXES: a line marked TEXT BOX is a field to type into. Text it already contains is an old query, never a result or a menu row; to search, "type" the new query into it.
 - READ BEFORE YOU SCROLL: right after an app or settings page opens, first act on what is visible on THIS screen. Unread, new and recent items are usually at the top. NEVER scroll as the first action in a freshly opened app. Only use "scroll" (direction "down") when the target is clearly not visible on the current screen.
 - Only return "done" when the requested goal has actually been completed and verified on screen.
 - If truly blocked (e.g. login required, missing element after scrolling), return "fail" with reason.
@@ -330,6 +338,12 @@ Rules:
                 return@withContext SystemActionOutcome(false, "Tell me what you want to know.")
             }
 
+            weatherCity(trimmed)?.let { city ->
+                fetchWeather(city, tomorrow = trimmed.contains("tomorrow", ignoreCase = true))?.let {
+                    return@withContext SystemActionOutcome(true, it)
+                }
+            }
+
             // Google-Search-grounded answer across primary and optional Gemini backup key.
             var groundingRateLimited = false
             val groundingKeys = listOf(apiKey, backupApiKey)
@@ -386,6 +400,69 @@ Rules:
             )
         }
 
+    /** "weather in chennai today" -> "chennai"; null when it isn't about weather or names no place. */
+    internal fun weatherCity(query: String): String? {
+        val q = query.lowercase().replace(Regex("""[?!.,]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (!Regex("""\b(weather|temperature|forecast|rain|raining|humidity)\b""").containsMatchIn(q)) return null
+        val time = """(?:right now|now|today|tonight|tomorrow|currently|this (?:morning|evening|afternoon|week)|please)"""
+        val filler = Regex("""\b$time\b""")
+        val found = Regex("""\b(?:in|at|for|of)\s+([\p{L}][\p{L} ]{1,40})$""").find(filler.replace(q, " ").replace(Regex("""\s+"""), " ").trim())
+            ?: Regex("""^(?:current |today'?s? )?([\p{L}]{3,20}) (?:weather|temperature|forecast)$""").find(filler.replace(q, " ").trim())
+        val city = found?.groupValues?.get(1)?.trim().orEmpty()
+        return city.takeIf { it.isNotBlank() && it !in setOf("the", "my", "my city", "my area", "here", "current", "today", "what", "outside", "live") }
+    }
+
+    private fun weatherWords(code: Int): String = when (code) {
+        0 -> "clear"; 1, 2 -> "partly cloudy"; 3 -> "cloudy"; 45, 48 -> "foggy"
+        in 51..57 -> "drizzling"; in 61..67 -> "raining"; in 71..77 -> "snowing"
+        in 80..82 -> "with rain showers"; 85, 86 -> "with snow showers"; in 95..99 -> "stormy"
+        else -> "mixed"
+    }
+
+    /** Live weather from Open-Meteo (free, no key). Only the place name is sent. */
+    private fun fetchWeather(city: String, tomorrow: Boolean): String? {
+        fun get(url: String): JSONObject? {
+            repeat(3) { attempt ->
+                try {
+                    val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 4_000
+                        readTimeout = 5_000
+                    }
+                    try {
+                        if (conn.responseCode == 200) return JSONObject(conn.inputStream.bufferedReader().readText())
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Exception) {
+                }
+                Thread.sleep(300L * (attempt + 1))
+            }
+            return null
+        }
+        return try {
+            val place = get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + java.net.URLEncoder.encode(city, "UTF-8"))
+                ?.optJSONArray("results")?.optJSONObject(0) ?: return null
+            val data = get(
+                "https://api.open-meteo.com/v1/forecast?latitude=${place.getDouble("latitude")}&longitude=${place.getDouble("longitude")}" +
+                    "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code" +
+                    "&timezone=auto&forecast_days=2"
+            ) ?: return null
+            val name = place.getString("name")
+            val daily = data.getJSONObject("daily")
+            val day = if (tomorrow) 1 else 0
+            fun daily(key: String) = Math.round(daily.getJSONArray(key).getDouble(day))
+            val range = "high ${daily("temperature_2m_max")}°, low ${daily("temperature_2m_min")}°, ${daily("precipitation_probability_max")}% chance of rain"
+            if (tomorrow) {
+                "Tomorrow in $name: $range."
+            } else {
+                val now = data.getJSONObject("current")
+                "It's ${Math.round(now.getDouble("temperature_2m"))}°C and ${weatherWords(now.getInt("weather_code"))} in $name. Today: $range."
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun collectLiveWebSnippets(query: String): List<String> = coroutineScope {
         val ddgInstant = async(Dispatchers.IO) {
             fetchDuckDuckGoSummary(query)?.takeIf { it.isNotBlank() }?.let {
@@ -403,7 +480,7 @@ Rules:
             .awaitAll()
             .flatten()
             .distinct()
-            .take(8)
+            .take(11)
     }
 
     private fun synthesizeLiveAnswer(
@@ -447,7 +524,61 @@ Rules:
         return (outcome as? HttpOutcome.Success)?.text?.trim()?.takeIf { it.isNotBlank() }
     }
 
-    private fun fetchDuckDuckGoHtmlSnippets(query: String): List<String> {
+    /** The real https address behind a DuckDuckGo result link; anything else is skipped. */
+    internal fun resultUrl(linkAttributes: String): String? {
+        val href = Regex("""href="([^"]+)"""").find(linkAttributes)?.groupValues?.get(1)?.replace("&amp;", "&") ?: return null
+        val target = Regex("""[?&]uddg=([^&]+)""").find(href)?.groupValues?.get(1)
+            ?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: href
+        return target.takeIf { it.startsWith("https://") && !it.startsWith("https://duckduckgo.com") }
+    }
+
+    /** The sentences of a page that best match the question, numbers first. */
+    internal fun bestSentences(html: String, query: String, maxChars: Int = 700): String {
+        val text = cleanHtmlText(
+            html.replace(Regex("""(?is)<(script|style|noscript|svg|head|nav|footer)\b.*?</\1>"""), " ")
+                .replace(Regex("""(?i)</(p|div|li|tr|h\d|section|table)>|<br\s*/?>"""), " \u2022 ")
+        )
+        val stop = setOf("the", "what", "who", "is", "are", "was", "in", "of", "on", "for", "today", "now", "how", "much", "and", "current", "latest")
+        val words = query.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length > 1 && it !in stop }.toSet()
+        return text.split(Regex("""\s*\u2022\s*|(?<=[.!?])\s+""")).asSequence()
+            .map { it.trim() }.filter { it.length in 12..400 }.distinct().take(1500)
+            .mapIndexed { i, line ->
+                val lower = line.lowercase()
+                val hits = words.count { it in lower }
+                Triple(i, line, if (hits == 0) 0 else hits * 3 + (if (line.any { it.isDigit() }) 2 else 0))
+            }
+            .filter { it.third > 0 }.sortedByDescending { it.third }.take(8).sortedBy { it.first }
+            .joinToString(" ") { it.second }.take(maxChars)
+    }
+
+    private fun fetchPageFacts(link: String, query: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(link).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2_500
+                readTimeout = 3_000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) Mobile")
+            }
+            if (conn.responseCode != 200 || conn.contentType?.contains("html", true) != true) return null
+            val out = StringBuilder()
+            val buffer = CharArray(16_384)
+            val until = System.currentTimeMillis() + 4_000L
+            InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                while (out.length < 600_000 && System.currentTimeMillis() < until) {
+                    val n = reader.read(buffer)
+                    if (n < 0) break
+                    out.append(buffer, 0, n)
+                }
+            }
+            bestSentences(out.toString(), query).takeIf { it.isNotBlank() }?.let { "Page ${URL(link).host}: $it" }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private suspend fun fetchDuckDuckGoHtmlSnippets(query: String): List<String> {
         var conn: HttpURLConnection? = null
         return try {
             val encoded = java.net.URLEncoder.encode(query, "UTF-8")
@@ -464,18 +595,22 @@ Rules:
             if (conn.responseCode !in 200..299) return emptyList()
             val html = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             val resultRegex = Regex(
-                """class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>""",
+                """class="result__a"([^>]*)>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>""",
                 setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
             )
-            resultRegex.findAll(html)
-                .take(4)
-                .mapNotNull { match ->
-                    val title = cleanHtmlText(match.groupValues[1])
-                    val snippet = cleanHtmlText(match.groupValues[2])
-                    if (title.isBlank() && snippet.isBlank()) null
-                    else "Web: $title — $snippet".trim()
-                }
-                .toList()
+            // Short snippets often stop before the number asked for, so the top pages are read too.
+            val hits = resultRegex.findAll(html).filterNot { it.groupValues[1].contains("ad_domain") }.take(5).toList()
+            val pages = coroutineScope {
+                hits.mapNotNull { resultUrl(it.groupValues[1]) }.take(3)
+                    .map { link -> async(Dispatchers.IO) { fetchPageFacts(link, query) } }
+                    .awaitAll().filterNotNull()
+            }
+            pages + hits.mapNotNull { match ->
+                val title = cleanHtmlText(match.groupValues[2])
+                val snippet = cleanHtmlText(match.groupValues[3])
+                if (title.isBlank() && snippet.isBlank()) null
+                else "Web: $title — $snippet".trim()
+            }
         } catch (_: Exception) {
             emptyList()
         } finally {
@@ -920,13 +1055,10 @@ Rules:
                 )
 
             val httpResult = if (apiKey.isNotBlank()) {
-                executeWithFailover(
-                    primaryKey = apiKey,
-                    backupKey = backupApiKey,
-                    geminiJson = root.toString(),
-                    groqSystemPrompt = UI_PLANNER_PROMPT.trim(),
-                    groqUserPrompt = prompt
-                )
+                val first = quickestAnswer(apiKey, root.toString())
+                if (first is HttpOutcome.Success || backupApiKey.isBlank()) first else {
+                    executeBackupProvider(backupApiKey, root.toString(), UI_PLANNER_PROMPT.trim(), prompt)
+                }
             } else {
                 executeBackupProvider(
                     backupKey = backupApiKey,
@@ -950,7 +1082,8 @@ Rules:
             val rateLimited: Boolean = false,
             val modelUnavailable: Boolean = false,
             val serviceBusy: Boolean = false,
-            val authError: Boolean = false
+            val authError: Boolean = false,
+            val timedOut: Boolean = false
         ) : HttpOutcome()
     }
 
@@ -1136,6 +1269,62 @@ Rules:
         }
     }
 
+    /** A model that just failed is skipped for a while, so the next step doesn't wait for it again. */
+    private fun restModel(apiKey: String, model: String, failure: HttpOutcome.Failure) {
+        val ms = when {
+            failure.modelUnavailable -> 6 * 60 * 60_000L
+            failure.timedOut -> 3 * 60_000L
+            failure.rateLimited -> 60_000L
+            failure.serviceBusy -> 30_000L
+            else -> return
+        }
+        markCooldown(apiKey, model, ms)
+    }
+
+    /**
+     * For the steps of a task: asks one model, and when it fails or is slow asks the next one too,
+     * using whichever answers first. When Google is busy, waiting for each in turn took 30 s a step.
+     */
+    private suspend fun quickestAnswer(apiKey: String, requestJson: String): HttpOutcome {
+        val fp = keyFingerprint(apiKey)
+        val queue = ArrayDeque(orderedModelsForKey(apiKey))
+        val retried = mutableSetOf<String>()
+        val answers = kotlinx.coroutines.channels.Channel<Pair<String, HttpOutcome>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val until = System.currentTimeMillis() + STEP_LIMIT_MS
+        var running = 0
+        var last: HttpOutcome.Failure = HttpOutcome.Failure("Error: Service temporarily busy.", retryable = true)
+        fun askNext() {
+            val model = queue.removeFirstOrNull() ?: return
+            running++
+            requestScope.launch { answers.trySend(model to executeSingleModel(model, apiKey, requestJson, keyLabel = "Primary")) }
+        }
+        askNext()
+        while (running > 0) {
+            val left = until - System.currentTimeMillis()
+            if (left <= 0) break
+            val answer = kotlinx.coroutines.withTimeoutOrNull(if (queue.isEmpty()) left else minOf(left, STEP_PATIENCE_MS)) { answers.receive() }
+            if (answer == null) {
+                askNext()
+                continue
+            }
+            running--
+            val (model, outcome) = answer
+            if (outcome is HttpOutcome.Success) {
+                stickyModelByKey[fp] = model
+                lastActiveModelLabel = "$model (Primary)"
+                return outcome
+            }
+            val failure = outcome as HttpOutcome.Failure
+            last = failure
+            stickyModelByKey.remove(fp, model)
+            if (failure.authError) return failure
+            // "Busy" often passes within a second, so the best model gets one more go at the end.
+            if (failure.serviceBusy && retried.add(model)) queue.addLast(model) else restModel(apiKey, model, failure)
+            askNext()
+        }
+        return last
+    }
+
     private fun executeGenerateContent(
         apiKey: String,
         requestJson: String,
@@ -1160,13 +1349,7 @@ Rules:
                 // Invalid/unauthorized key: immediately switch to backup key instead of trying more models on this key
                 return failure
             }
-            if (failure.rateLimited) {
-                markCooldown(apiKey, model, 60_000L)
-            } else if (failure.modelUnavailable) {
-                markCooldown(apiKey, model, 600_000L)
-            } else if (failure.serviceBusy) {
-                markCooldown(apiKey, model, 20_000L)
-            }
+            restModel(apiKey, model, failure)
             if (!failure.retryable) {
                 return failure
             }
@@ -1185,9 +1368,7 @@ Rules:
                 val failure = outcome as HttpOutcome.Failure
                 lastFailure = failure
                 if (failure.authError) return failure
-                if (failure.rateLimited) markCooldown(apiKey, model, 60_000L)
-                else if (failure.modelUnavailable) markCooldown(apiKey, model, 600_000L)
-                else if (failure.serviceBusy) markCooldown(apiKey, model, 20_000L)
+                restModel(apiKey, model, failure)
                 if (!failure.retryable) return failure
             }
         }
@@ -1242,7 +1423,7 @@ Rules:
             lastLatencyMs = elapsedMs.coerceAtLeast(readTimeoutMs.toLong())
             lastNetworkSlow = true
             logDiag("key=$keyLabel model=$model timeout=${lastLatencyMs}ms")
-            HttpOutcome.Failure("Error: Low network timeout.", retryable = true)
+            HttpOutcome.Failure("Error: Low network timeout.", retryable = true, timedOut = true)
         } catch (e: Exception) {
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             lastLatencyMs = elapsedMs

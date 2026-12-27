@@ -2,7 +2,6 @@ package com.freaky.assistant.ui
 
 import android.Manifest
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -19,8 +18,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -60,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +90,7 @@ import com.freaky.assistant.FreakyNotificationListenerService
 import com.freaky.assistant.FreakyPreferenceManager
 import com.freaky.assistant.FreakyShizukuOffscreen
 import com.freaky.assistant.FreakySystemActions
+import com.freaky.assistant.FreakyVoices
 import com.freaky.assistant.FreakyVoskModelManager
 import com.freaky.assistant.FreakyWakeWordService
 import kotlinx.coroutines.Dispatchers
@@ -118,12 +117,13 @@ fun FreakySettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pickerCategory by remember { mutableStateOf<AppCategory?>(null) }
+    var page by rememberSaveable { mutableStateOf(ROOT) }
+    val voices = rememberVoiceState()
     var installedApps by remember { mutableStateOf<List<FreakyApp>>(emptyList()) }
     var appsLoaded by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var prefVersion by remember { mutableIntStateOf(0) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -139,23 +139,18 @@ fun FreakySettingsScreen(
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh++ }
 
-    BackHandler { if (pickerCategory != null) pickerCategory = null else onBack() }
-
     AuroraBackground(intensity = 0.6f) {
-        AnimatedContent(
-            targetState = pickerCategory,
-            transitionSpec = {
-                if (targetState != null) {
-                    (fadeIn(tween(240)) + slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 }) togetherWith
-                        (fadeOut(tween(160)) + slideOutHorizontally(tween(260)) { -it / 8 })
-                } else {
-                    (fadeIn(tween(240)) + slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { -it / 5 }) togetherWith
-                        (fadeOut(tween(160)) + slideOutHorizontally(tween(260)) { it / 8 })
-                }
-            },
-            label = "settingsPage"
-        ) { category ->
-            if (category != null) {
+        MorphNavHost(
+            target = page,
+            depth = { if (it == ROOT) 0 else 1 },
+            backTo = { if (it == ROOT) null else ROOT },
+            originKey = { if (it == ROOT) null else "row:$it" },
+            onBack = { page = ROOT }
+        ) { current ->
+            val category = appCategories.firstOrNull { "app:${it.key}" == current }
+            if (current.startsWith("voice:")) {
+                VoicePage(voices, tamil = current == "voice:ta", onBack = { page = ROOT })
+            } else if (category != null) {
                 AppPickerPage(
                     category = category,
                     apps = installedApps,
@@ -166,9 +161,9 @@ fun FreakySettingsScreen(
                         if (app == null) preferenceManager.clearPreference(category.key)
                         else preferenceManager.setPreferredApp(category.key, app)
                         prefVersion++
-                        pickerCategory = null
+                        page = ROOT
                     },
-                    onBack = { pickerCategory = null }
+                    onBack = { page = ROOT }
                 )
             } else {
                 // ---- state read on every resume ----
@@ -232,8 +227,8 @@ fun FreakySettingsScreen(
                             Spacer(Modifier.height(22.dp))
                         }
 
-                        feedback?.let { note ->
-                            Text(note, color = FreakyColors.Ice, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
+                        AnimatedVisibility(visible = feedback != null) {
+                            Text(rememberLast(feedback).orEmpty(), color = FreakyColors.Ice, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
                         }
 
                         if (visible("ai", "gemini", "key", "groq", "backup", "brain")) {
@@ -266,17 +261,7 @@ fun FreakySettingsScreen(
                                             Text(m.label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                             Text(m.subtitle, color = FreakyColors.TextSecondary, fontSize = 12.sp)
                                         }
-                                        val selected = mode == m
-                                        Box(
-                                            Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(if (selected) FreakyColors.AccentBrush else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                                                .border(1.5.dp, if (selected) Color.Transparent else FreakyColors.StrokeStrong, CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (selected) FreakyIconView(FreakyIcon.Check, Color.White, 12.dp)
-                                        }
+                                        SelectDot(mode == m)
                                     }
                                 }
                             }
@@ -284,7 +269,7 @@ fun FreakySettingsScreen(
                         }
 
                         if (visible("voice", "speak", "jarvis", "tamil")) {
-                            VoiceSection()
+                            VoiceSection(voices) { page = it }
                             Spacer(Modifier.height(22.dp))
                         }
 
@@ -414,7 +399,8 @@ fun FreakySettingsScreen(
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
-                                            .pressable { pickerCategory = cat }
+                                            .morphSource("row:app:${cat.key}")
+                                            .pressable { page = "app:${cat.key}" }
                                             .padding(vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -874,99 +860,163 @@ private fun PickerRow(app: FreakyApp, appManager: FreakyAppManager, selected: Bo
     }
 }
 
+private const val ROOT = "root"
+
+/** The phone's speech engine and the voices picked on it, shared by Settings and the voice page. */
+private class VoiceState(val speaker: com.freaky.assistant.FreakySpeaker) {
+    var options by mutableStateOf<List<FreakyVoices.Option>>(emptyList())
+    var loaded by mutableStateOf(false)
+    var tamilMissing by mutableStateOf(false)
+    var english by mutableStateOf<String?>(null)
+    var tamil by mutableStateOf<String?>(null)
+    fun chosen(ta: Boolean) = options.firstOrNull { it.tamil == ta && (if (ta) tamil else english) in listOf(it.voice.name, it.offline?.name) }
+}
+
 @Composable
-private fun VoiceSection() {
+private fun rememberVoiceState(): VoiceState {
     val context = LocalContext.current
-    val speaker = remember { com.freaky.assistant.FreakySpeaker(context) }
-    DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
-    var options by remember { mutableStateOf<List<com.freaky.assistant.FreakyVoices.Option>>(emptyList()) }
-    var tamilMissing by remember { mutableStateOf(false) }
-    var selectedEn by remember { mutableStateOf<String?>(null) }
-    var selectedTa by remember { mutableStateOf<String?>(null) }
+    val state = remember { VoiceState(com.freaky.assistant.FreakySpeaker(context)) }
+    DisposableEffect(Unit) { onDispose { state.speaker.shutdown() } }
     LaunchedEffect(Unit) {
         repeat(40) {
-            val engine = speaker.engine
+            val engine = state.speaker.engine
             if (engine != null) {
-                options = com.freaky.assistant.FreakyVoices.options(engine)
-                tamilMissing = !com.freaky.assistant.FreakyVoices.tamilAvailable(engine)
-                selectedEn = com.freaky.assistant.FreakyVoices.chosen(context, engine, tamil = false)?.name
-                selectedTa = com.freaky.assistant.FreakyVoices.chosen(context, engine, tamil = true)?.name
+                // Asking the speech engine for its voices is slow; never on the UI thread.
+                withContext(Dispatchers.IO) {
+                    val options = FreakyVoices.options(engine)
+                    val missing = !FreakyVoices.tamilAvailable(engine)
+                    val en = FreakyVoices.chosen(context, engine, tamil = false)?.name
+                    val ta = FreakyVoices.chosen(context, engine, tamil = true)?.name
+                    withContext(Dispatchers.Main) {
+                        state.options = options
+                        state.tamilMissing = missing
+                        state.english = en
+                        state.tamil = ta
+                    }
+                }
+                state.loaded = true
                 return@LaunchedEffect
             }
             kotlinx.coroutines.delay(150)
         }
+        state.loaded = true
     }
+    return state
+}
 
+/** Two rows, one per language; the full list of voices lives on its own page. */
+@Composable
+private fun VoiceSection(state: VoiceState, onOpen: (String) -> Unit) {
+    val context = LocalContext.current
+    @Composable
+    fun row(ta: Boolean) {
+        val picked = state.chosen(ta)
+        val pageId = if (ta) "voice:ta" else "voice:en"
+        Box(Modifier.fillMaxWidth().morphSource("row:$pageId").pressable { onOpen(pageId) }) {
+            SettingsRow(
+                icon = FreakyIcon.Mic,
+                title = if (ta) "Tamil voice" else "English voice",
+                subtitle = picked?.let { "${it.region} · ${it.label}" } ?: if (state.loaded) "Phone default" else "Loading…",
+                trailing = { FreakyIconView(FreakyIcon.ChevronRight, FreakyColors.TextTertiary, 16.dp) }
+            )
+        }
+    }
     SectionLabel("Voice")
     SettingsGroup {
-        if (options.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { ThinkingDots() }
-        }
-        val english = options.filter { !it.tamil }
-        val tamil = options.filter { it.tamil }
-        english.forEachIndexed { i, opt ->
-            if (i > 0) GroupDivider()
-            VoiceRow(opt.label, opt.voice.name == selectedEn,
-                onPreview = { speaker.preview(opt.voice, "Hello, I'm Freaky. Everything is under control. How can I help you?") },
-                onSelect = {
-                    com.freaky.assistant.FreakyVoices.save(context, opt.voice, tamil = false)
-                    selectedEn = opt.voice.name
-                    speaker.preview(opt.voice, "Voice selected.")
-                })
-        }
-        if (tamil.isNotEmpty()) {
-            GroupDivider()
-            tamil.forEachIndexed { i, opt ->
-                if (i > 0) GroupDivider()
-                VoiceRow(opt.label, opt.voice.name == selectedTa,
-                    onPreview = { speaker.preview(opt.voice, "வணக்கம், நான் Freaky. உங்களுக்கு என்ன உதவி வேணும்?") },
-                    onSelect = {
-                        com.freaky.assistant.FreakyVoices.save(context, opt.voice, tamil = true)
-                        selectedTa = opt.voice.name
-                        speaker.preview(opt.voice, "சரி, இந்த குரல் தான்.")
-                    })
-            }
-        }
-        if (tamilMissing && options.isNotEmpty()) {
-            GroupDivider()
+        row(false)
+        GroupDivider()
+        if (state.loaded && state.tamilMissing) {
             SettingsRow(
                 icon = FreakyIcon.Mic,
                 title = "Tamil voice",
-                subtitle = "Not installed - Tamil and Thanglish will sound unnatural",
+                subtitle = "Not installed. Tamil and Thanglish will sound unnatural.",
                 trailing = {
                     FreakyButton("Install", FreakyButtonStyle.Primary) {
-                        try {
+                        runCatching {
                             context.startActivity(
                                 android.content.Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
-                        } catch (_: Exception) {
                         }
                     }
                 }
             )
+        } else {
+            row(true)
         }
     }
 }
 
 @Composable
-private fun VoiceRow(label: String, selected: Boolean, onPreview: () -> Unit, onSelect: () -> Unit) {
+private fun VoicePage(state: VoiceState, tamil: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val selected = state.chosen(tamil)?.voice?.name
+    val groups = remember(state.options, tamil) { state.options.filter { it.tamil == tamil }.groupBy { it.region } }
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 18.dp).padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GlassIconButton(FreakyIcon.Back, "Back", onClick = onBack)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(if (tamil) "Tamil voice" else "English voice", color = FreakyColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Choose how Freaky sounds", color = FreakyColors.TextSecondary, fontSize = 12.sp)
+            }
+        }
+        Column(
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().fadingEdges()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
+        ) {
+            Spacer(Modifier.height(22.dp))
+            if (!state.loaded) {
+                Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { ThinkingDots() }
+            } else if (groups.isEmpty()) {
+                Text("No voices found on this phone.", color = FreakyColors.TextSecondary, fontSize = 14.sp)
+            }
+            groups.forEach { (region, voices) ->
+                SectionLabel(region)
+                SettingsGroup {
+                    voices.forEachIndexed { i, opt ->
+                        if (i > 0) GroupDivider()
+                        VoiceRow(
+                            opt, opt.voice.name == selected,
+                            onPreview = {
+                                state.speaker.preview(
+                                    opt.voice,
+                                    if (tamil) "வணக்கம், நான் Freaky. உங்களுக்கு என்ன உதவி வேணும்?"
+                                    else "Hello, I'm Freaky. Everything is under control. How can I help you?"
+                                )
+                            },
+                            onSelect = {
+                                FreakyVoices.save(context, opt.voice, tamil)
+                                if (tamil) state.tamil = opt.voice.name else state.english = opt.voice.name
+                                state.speaker.preview(opt.voice, if (tamil) "சரி, இந்த குரல் தான்." else "Voice selected.")
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRow(option: FreakyVoices.Option, selected: Boolean, onPreview: () -> Unit, onSelect: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().pressable(onClick = onSelect).padding(vertical = 12.dp),
+        Modifier.fillMaxWidth().pressable(onClick = onSelect).padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(if (selected) FreakyColors.AccentBrush else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                .border(1.5.dp, if (selected) Color.Transparent else FreakyColors.StrokeStrong, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (selected) FreakyIconView(FreakyIcon.Check, Color.White, 12.dp)
-        }
+        SelectDot(selected)
         Spacer(Modifier.width(14.dp))
-        Text(label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(option.label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(option.detail, color = FreakyColors.TextSecondary, fontSize = 12.sp)
+        }
         FreakyButton("Play", FreakyButtonStyle.Secondary, onClick = onPreview)
     }
 }

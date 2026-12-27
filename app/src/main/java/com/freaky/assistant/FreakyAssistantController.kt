@@ -98,6 +98,7 @@ class FreakyAssistantController(
 
     private var activeJob: Job? = null
     private var answerRetries = 0
+    private var reAsks = 0
     private var nextMessageId = 1L
     private var aiTitled = false
     private var listenAfterPermission = false
@@ -147,9 +148,14 @@ class FreakyAssistantController(
                 return
             }
             // Not an answer to the question: if it is clearly a new request, drop the question.
-            val looksNew = FreakyCommandHandler.detectCommand(text).type != FreakyCommandType.UNKNOWN ||
-                text.split(' ').size >= 5
+            // A question in the middle of a task ("send it?") is asked again instead: the task is
+            // paused on the answer, and dropping it would leave Freaky waiting forever.
+            val looksNew = !waiting.holdsTask && (
+                FreakyCommandHandler.detectCommand(text).type != FreakyCommandType.UNKNOWN ||
+                    text.split(' ').size >= (if (waiting.isConfirmation && reAsks == 0) 9 else 5)
+                )
             if (!looksNew) {
+                reAsks++
                 appendMessage(isUser = true, text = text)
                 val options = waiting.choices.filter { it.action !is FreakyChoiceAction.Cancel }
                 val ask = if (waiting.isConfirmation) {
@@ -162,8 +168,13 @@ class FreakyAssistantController(
             }
             pending = null
         }
+        reAsks = 0
 
-        if (isThinking) return
+        if (isThinking) {
+            // Never swallow a request silently.
+            hint = "Still on the last task. Stop it first, or wait."
+            return
+        }
         val history = messages.toList()
         appendMessage(isUser = true, text = text)
 
@@ -175,7 +186,23 @@ class FreakyAssistantController(
             if (cmd.type == FreakyCommandType.OPEN_APP &&
                 (apiKey.isNotBlank() || backupKey.isNotBlank()) &&
                 appMatcher.match(cmd.appName).type == AppMatchType.NOT_FOUND
-            ) FreakyCommand(type = FreakyCommandType.UNKNOWN) else cmd
+            ) {
+                FreakyCommand(type = FreakyCommandType.UNKNOWN)
+            } else if (cmd.type == FreakyCommandType.MEMORY_RECALL && cmd.target.isNotBlank() &&
+                (apiKey.isNotBlank() || backupKey.isNotBlank()) && memoryStore.recall(cmd.target) == null
+            ) {
+                // "what is my next alarm" isn't something the user taught Freaky.
+                FreakyCommand(type = FreakyCommandType.UNKNOWN)
+            } else if (cmd.type == FreakyCommandType.DEVICE_INFO && cmd.target.startsWith("state:") &&
+                (apiKey.isNotBlank() || backupKey.isNotBlank()) &&
+                (!FreakyCommandHandler.isPlainStateQuestion(text) ||
+                    FreakySystemActions.readToggleState(appContext, cmd.target.removePrefix("state:")) == null)
+            ) {
+                // "which bluetooth device is connected", "is the hotspot on": the AI looks it up.
+                FreakyCommand(type = FreakyCommandType.UNKNOWN)
+            } else {
+                cmd
+            }
         }
 
         if (local.type == FreakyCommandType.UNKNOWN && apiKey.isBlank() && backupKey.isBlank()) {
@@ -214,6 +241,7 @@ class FreakyAssistantController(
 
     private fun runChoice(choice: FreakyChoice) {
         pending = null
+        reAsks = 0
         when (val action = choice.action) {
             is FreakyChoiceAction.Resolve -> action.answer.complete(action.value)
             FreakyChoiceAction.Cancel -> respond("Okay, I won't do that.")
@@ -321,16 +349,23 @@ class FreakyAssistantController(
         stepTrace.clear()
         progress = label
         isThinking = true
-        activeJob = scope.launch {
+        FreakyAccessibilityService.onStopTapped = { onMain { stop("island") } }
+        lateinit var job: Job
+        job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 block()
             } finally {
-                isThinking = false
-                stepTrace.clear()
-                activeJob = null
+                // A stopped task can finish late (it waits for the network); by then a new one may run.
+                if (activeJob === job) {
+                    isThinking = false
+                    stepTrace.clear()
+                    activeJob = null
+                }
                 networkSlow = FreakyGeminiClient.lastNetworkSlow
             }
         }
+        activeJob = job
+        job.start()
     }
 
     private fun recordProgress(line: String) {
@@ -351,12 +386,21 @@ class FreakyAssistantController(
         stepTrace.clear()
         speaker.stop()
         cancelListening()
-        if (wasBusy) respond("Stopped.", speak = false)
+        if (wasBusy) {
+            if (pending?.holdsTask == true) pending = null
+            FreakyAccessibilityService.instance?.hideStatusOverlay()
+            respond("Stopped.", speak = false)
+        }
     }
 
     fun cancelPending() {
-        if (pending != null) {
+        val waiting = pending
+        if (waiting != null) {
             pending = null
+            if (waiting.holdsTask) {
+                waiting.decline() // the task itself answers "Okay, I didn't send it."
+                return
+            }
             respond("Okay, cancelled.", speak = false)
         }
     }
@@ -451,8 +495,9 @@ class FreakyAssistantController(
     fun retry(reply: FreakyChatMessage) {
         if (isThinking) return
         val idx = messages.indexOfFirst { it.id == reply.id }
-        val question = messages.take(if (idx < 0) messages.size else idx).lastOrNull { it.isUser && it.imageUri.isBlank() }?.text ?: return
-        submit(question)
+        val asked = messages.take(if (idx < 0) messages.size else idx).lastOrNull { it.isUser } ?: return
+        if (asked.imageUri.isNotBlank()) submitImage(asked.text, android.net.Uri.parse(asked.imageUri))
+        else submit(asked.text)
     }
 
     fun renameConversation(id: Long, title: String) {
@@ -466,7 +511,18 @@ class FreakyAssistantController(
     fun submitImage(question: String, uri: android.net.Uri) {
         if (isThinking) return
         val q = question.trim()
+        val id = nextMessageId
+        val chat = conversationId
         appendMessage(isUser = true, text = q, imageUri = uri.toString())
+        // Keep our own copy: access to the gallery's picture ends when Freaky restarts.
+        if (uri.scheme != "file") scope.launch {
+            val saved = withContext(Dispatchers.IO) { savePicture(uri) } ?: return@launch
+            val at = if (chat == conversationId) messages.indexOfFirst { it.id == id } else -1
+            if (at >= 0) {
+                messages[at] = messages[at].copy(imageUri = saved)
+                persist()
+            }
+        }
         val apiKey = preferenceManager.getGeminiApiKey()
         if (apiKey.isBlank()) {
             respond("Add a Gemini API key in Settings so I can look at pictures.", isError = true)
@@ -485,6 +541,17 @@ class FreakyAssistantController(
                 respond(display, spoken = speech.ifBlank { display })
             }
         }
+    }
+
+    private fun savePicture(uri: android.net.Uri): String? = try {
+        val target = conversationStore.pictureFile()
+        val bytes = loadImageBase64(uri)?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+        if (bytes == null) null else {
+            target.writeBytes(bytes)
+            android.net.Uri.fromFile(target).toString()
+        }
+    } catch (_: Exception) {
+        null
     }
 
     private fun loadImageBase64(uri: android.net.Uri): String? = try {
@@ -616,7 +683,8 @@ class FreakyAssistantController(
         val informational = command.type in setOf(
             FreakyCommandType.CHAT, FreakyCommandType.WEB_ANSWER, FreakyCommandType.MEMORY_RECALL,
             FreakyCommandType.READ_NOTIFICATIONS, FreakyCommandType.WIFI_INFO, FreakyCommandType.MEDIA_COUNT,
-            FreakyCommandType.READ_APP_UNREAD, FreakyCommandType.SYSTEM_UPDATE_CHECK
+            FreakyCommandType.READ_APP_UNREAD, FreakyCommandType.SYSTEM_UPDATE_CHECK,
+            FreakyCommandType.DEVICE_INFO
         )
         if (informational) return message
         val first = message.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { message }

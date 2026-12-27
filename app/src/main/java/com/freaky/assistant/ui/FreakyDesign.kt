@@ -465,13 +465,15 @@ fun ChoicePanel(
     onChoose: (FreakyChoice) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // The last question stays drawn while the panel closes, instead of blinking away.
+    val shown = rememberLast(pending)
     AnimatedVisibility(
         visible = pending != null,
         modifier = modifier,
         enter = fadeIn(tween(220)) + expandVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
         exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
     ) {
-        val p = pending ?: return@AnimatedVisibility
+        val p = shown ?: return@AnimatedVisibility
         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)) {
                 FreakyIconView(if (listening) FreakyIcon.Mic else FreakyIcon.Logo, FreakyColors.Cyan, 14.dp)
@@ -485,16 +487,16 @@ fun ChoicePanel(
             if (p.isConfirmation) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     p.choices.forEach { choice ->
-                        ChoiceButton(choice, Modifier.weight(1f)) { onChoose(choice) }
+                        ChoiceButton(choice, Modifier.weight(1f)) { if (pending != null) onChoose(choice) }
                     }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     p.choices.forEachIndexed { index, choice ->
                         if (choice.action is FreakyChoiceAction.Cancel) {
-                            ChoiceButton(choice, Modifier.fillMaxWidth()) { onChoose(choice) }
+                            ChoiceButton(choice, Modifier.fillMaxWidth()) { if (pending != null) onChoose(choice) }
                         } else {
-                            OptionRow(index + 1, choice) { onChoose(choice) }
+                            OptionRow(index + 1, choice) { if (pending != null) onChoose(choice) }
                         }
                     }
                 }

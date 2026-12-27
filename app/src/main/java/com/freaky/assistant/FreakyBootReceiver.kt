@@ -15,7 +15,7 @@ class FreakyBootReceiver : BroadcastReceiver() {
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == Intent.ACTION_USER_UNLOCKED
         ) {
-            if (FreakyPreferenceManager(context).isWakeWordEnabled()) {
+            if (FreakyPreferenceManager(context).isWakeWordEnabled() && FreakyWakeWordService.canStartFromBackground(context)) {
                 FreakyWakeWordService.start(context)
             }
         }

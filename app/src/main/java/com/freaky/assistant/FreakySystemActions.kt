@@ -368,7 +368,7 @@ object FreakySystemActions {
         svc.showStatusOverlay("Step 1", "Opening ${app.name}…")
         onProgress("Step 1: Opening ${app.name}…")
         if (!appManager.launchApp(app)) {
-            svc.hideStatusOverlay()
+            svc.hideStatusOverlay(false)
             return SystemActionOutcome(false, "I couldn't open ${app.name}.")
         }
         delay(1700L)
@@ -381,8 +381,9 @@ object FreakySystemActions {
         onProgress("Step 3: Reading the chat list…")
         // Unread chats sit at the top of the list: read the screen as it opens, no scrolling.
         val screenText = svc.captureScreenState(140).summary
-        svc.hideStatusOverlay()
         val summary = FreakyGeminiClient.summarizeChatList(app.name, screenText, apiKey, backupApiKey)
+        svc.hideStatusOverlay(summary != null)
+        summary
             ?: return SystemActionOutcome(false, "I opened ${app.name} but couldn't summarise the chats.")
         return SystemActionOutcome(true, summary)
     }
@@ -437,17 +438,21 @@ object FreakySystemActions {
             if (settled) break
         }
         val shot = svc.captureScreenshotBase64()?.base64Jpeg
-        svc.hideStatusOverlay()
+        svc.showStatusOverlay("Step 3", "Reading the result…")
         val answer = FreakyGeminiClient.summarizeScreen(
             "This is the phone's System update page. Tell the user whether an update is available (and its version if shown).",
             text, apiKey, backupApiKey, screenshotBase64 = shot
-        ) ?: return SystemActionOutcome(false, "Couldn't read the update screen.")
+        )
+        // When this fails the task goes on another way, so the island just stays.
+        if (answer != null) svc.hideStatusOverlay(true) else svc.hideStatusOverlay()
+        answer ?: return SystemActionOutcome(false, "Couldn't read the update screen.")
         return SystemActionOutcome(true, answer)
     }
 
     const val WHATSAPP_SELF_CHAT_GOAL =
         "Open the user's OWN WhatsApp chat (the chat with themselves). In WhatsApp tap the search bar " +
             "and type \"You\"; open the chat whose name ends with \"(You)\" or is labelled \"Message yourself\". " +
+            "A group (even one named just \"You\") is the WRONG chat: go back and pick the right one. " +
             "Return done the moment that chat is open. Do not type or send anything."
 
     /**
@@ -946,7 +951,78 @@ object FreakySystemActions {
         }
     }
 
-    fun adjustVolume(
+    /**
+     * Sets a volume and returns where it really ended up. vivo's per-app volume and Android 17's
+     * audio rules can silently ignore the call, so then move the slider in Sound settings instead.
+     */
+    private suspend fun moveVolume(context: Context, audio: AudioManager, stream: Int, target: Int): Int {
+        audio.setStreamVolume(stream, target, AudioManager.FLAG_SHOW_UI)
+        delay(80L)
+        if (audio.getStreamVolume(stream) == target) return target
+
+        val slider = when (stream) {
+            AudioManager.STREAM_MUSIC -> "Media"
+            AudioManager.STREAM_RING -> "Ringtone"
+            AudioManager.STREAM_NOTIFICATION -> "Notifications"
+            AudioManager.STREAM_ALARM -> "Alarm"
+            else -> return audio.getStreamVolume(stream)
+        }
+        val service = FreakyAccessibilityService.instance ?: return audio.getStreamVolume(stream)
+        context.startActivity(
+            Intent(Settings.ACTION_SOUND_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        )
+        service.setSlider(slider, target.toFloat() / audio.getStreamMaxVolume(stream).coerceAtLeast(1)) {
+            audio.getStreamVolume(stream) == target
+        }
+        service.performGlobal("back")
+        return audio.getStreamVolume(stream)
+    }
+
+    private fun blocked(streamLabel: String) =
+        SystemActionOutcome(false, "Your phone blocked the $streamLabel volume change. Try the volume keys.")
+
+    /** Facts about this phone, read directly instead of asking the AI or opening Settings. */
+    fun deviceInfo(context: Context, what: String): SystemActionOutcome = when (what) {
+        "battery" -> {
+            val status = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = status?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = status?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val charging = (status?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+            if (level < 0) SystemActionOutcome(false, "I couldn't read the battery level.")
+            else SystemActionOutcome(true, "Battery is at ${level * 100 / scale.coerceAtLeast(1)}%${if (charging) " and plugged in" else ""}.")
+        }
+        "storage" -> {
+            val free = android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes
+            SystemActionOutcome(true, "${android.text.format.Formatter.formatShortFileSize(context, free)} is free.")
+        }
+        "alarm" -> {
+            val next = (context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager)?.nextAlarmClock?.triggerTime
+            SystemActionOutcome(
+                true,
+                if (next == null) "You have no alarm set."
+                else "Your next alarm is ${java.text.SimpleDateFormat("EEEE 'at' h:mm a", Locale.ENGLISH).format(java.util.Date(next))}."
+            )
+        }
+        "android" -> SystemActionOutcome(true, "You're on Android ${android.os.Build.VERSION.RELEASE}.")
+        "model" -> SystemActionOutcome(true, "This is a ${phoneName()}.")
+        else -> {
+            val setting = what.removePrefix("state:")
+            when (readToggleState(context, setting)) {
+                true -> SystemActionOutcome(true, "${toggleName(setting)} is on.")
+                false -> SystemActionOutcome(true, "${toggleName(setting)} is off.")
+                null -> SystemActionOutcome(false, "I can't read whether ${toggleName(setting)} is on.")
+            }
+        }
+    }
+
+    fun phoneName(): String {
+        val maker = android.os.Build.MANUFACTURER.orEmpty()
+        val model = android.os.Build.MODEL.orEmpty()
+        return if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model"
+    }
+
+    suspend fun adjustVolume(
         context: Context,
         streamName: String = "media",
         operation: String = "up",
@@ -977,37 +1053,38 @@ object FreakySystemActions {
             when (operation.trim().lowercase(Locale.ROOT)) {
                 "mute", "off" -> {
                     audioManager.adjustStreamVolume(streamType, AudioManager.ADJUST_MUTE, flags)
-                    SystemActionOutcome(true, "$streamLabel volume muted.")
+                    if (audioManager.isStreamMute(streamType) || moveVolume(context, audioManager, streamType, 0) == 0) {
+                        SystemActionOutcome(true, "$streamLabel volume muted.")
+                    } else {
+                        blocked(streamLabel)
+                    }
                 }
                 "unmute", "on" -> {
                     audioManager.adjustStreamVolume(streamType, AudioManager.ADJUST_UNMUTE, flags)
-                    SystemActionOutcome(true, "$streamLabel volume unmuted.")
+                    if (audioManager.isStreamMute(streamType)) blocked(streamLabel)
+                    else SystemActionOutcome(true, "$streamLabel volume unmuted.")
                 }
-                "max", "full" -> {
-                    audioManager.setStreamVolume(streamType, maxVol, flags)
-                    SystemActionOutcome(true, "$streamLabel volume set to 100%.")
-                }
-                "set" -> {
-                    val pct = levelPercent.coerceIn(0, 100)
-                    val targetIndex = ((pct / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
-                    audioManager.setStreamVolume(streamType, targetIndex, flags)
-                    SystemActionOutcome(true, "$streamLabel volume set to $pct%.")
-                }
-                "down", "decrease", "lower" -> {
-                    val step = (maxVol / 7).coerceAtLeast(1)
+                else -> {
                     val current = audioManager.getStreamVolume(streamType)
-                    val next = (current - step).coerceAtLeast(0)
-                    audioManager.setStreamVolume(streamType, next, flags)
-                    val pct = ((next.toFloat() / maxVol) * 100f).roundToInt()
-                    SystemActionOutcome(true, "$streamLabel volume decreased to $pct%.")
-                }
-                else -> { // "up", "increase", "raise"
                     val step = (maxVol / 7).coerceAtLeast(1)
-                    val current = audioManager.getStreamVolume(streamType)
-                    val next = (current + step).coerceAtMost(maxVol)
-                    audioManager.setStreamVolume(streamType, next, flags)
-                    val pct = ((next.toFloat() / maxVol) * 100f).roundToInt()
-                    SystemActionOutcome(true, "$streamLabel volume increased to $pct%.")
+                    val op = operation.trim().lowercase(Locale.ROOT)
+                    val target = when (op) {
+                        "max", "full" -> maxVol
+                        "set" -> ((levelPercent.coerceIn(0, 100) / 100f) * maxVol).roundToInt()
+                        "down", "decrease", "lower" -> current - step
+                        else -> current + step
+                    }.coerceIn(0, maxVol)
+                    val now = moveVolume(context, audioManager, streamType, target)
+                    val pct = if (op == "set" && now == target) levelPercent.coerceIn(0, 100)
+                    else ((now.toFloat() / maxVol) * 100f).roundToInt()
+                    when {
+                        now != target && now == current -> blocked(streamLabel)
+                        op == "set" || op == "max" || op == "full" ->
+                            SystemActionOutcome(true, "$streamLabel volume set to $pct%.")
+                        target < current -> SystemActionOutcome(true, "$streamLabel volume decreased to $pct%.")
+                        target > current -> SystemActionOutcome(true, "$streamLabel volume increased to $pct%.")
+                        else -> SystemActionOutcome(true, "$streamLabel volume is already at $pct%.")
+                    }
                 }
             }
         } catch (_: SecurityException) {
@@ -1192,7 +1269,8 @@ object FreakySystemActions {
             "display", "brightness", "dark_mode", "auto_rotate" -> Settings.ACTION_DISPLAY_SETTINGS
             "extra_dim", "extra dim", "reduce_bright_colors" -> "android.settings.REDUCE_BRIGHT_COLORS_SETTINGS"
             "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
-            "battery", "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
             "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
             "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
@@ -1258,7 +1336,61 @@ object FreakySystemActions {
      * Airplane Mode, Auto-Rotate, Location, Battery Saver, Dark Mode) using direct OS APIs
      * where allowed, or Accessibility-assisted Settings toggling with automatic return to Freaky.
      */
+    private fun toggleName(setting: String) = when (setting) {
+        "wifi", "wi-fi", "wlan" -> "Wi-Fi"
+        "nfc" -> "NFC"
+        else -> setting.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    /** The phone's real state for a toggle, or null when apps can't read it. */
+    internal fun readToggleState(context: Context, setting: String): Boolean? = try {
+        when (setting) {
+            "bluetooth" -> readBluetoothEnabled(context)
+            "wifi", "wi-fi", "wlan" ->
+                (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.isWifiEnabled
+            "airplane", "airplane_mode" -> readGlobalBool(context, Settings.Global.AIRPLANE_MODE_ON)
+            "location", "gps" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                (context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager)?.isLocationEnabled
+            } else {
+                null
+            }
+            "nfc" -> android.nfc.NfcAdapter.getDefaultAdapter(context)?.isEnabled
+            "battery_saver", "power_saving" ->
+                (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode
+            "auto_rotate", "autorotate", "rotation" ->
+                Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, -1).takeIf { it >= 0 }?.let { it == 1 }
+            "extra_dim", "reduce_bright_colors" -> readSecureBool(context, "reduce_bright_colors_activated")
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Switches a setting, then checks the phone really changed; tries once more, else says so. */
     suspend fun toggleDeviceSetting(
+        context: Context,
+        settingName: String,
+        enabled: Boolean
+    ): SystemActionOutcome {
+        val setting = settingName.trim().lowercase(Locale.ROOT)
+        val name = toggleName(setting)
+        val stateWord = if (enabled) "on" else "off"
+        val before = readToggleState(context, setting) ?: return toggleOnce(context, settingName, enabled)
+        if (before == enabled) return SystemActionOutcome(true, "$name is already $stateWord.")
+        repeat(2) {
+            val outcome = toggleOnce(context, settingName, enabled)
+            if (!outcome.success || FreakyAccessibilityService.instance == null) return outcome
+            repeat(12) {
+                if (readToggleState(context, setting) == enabled) {
+                    return SystemActionOutcome(true, "$name turned $stateWord.")
+                }
+                delay(200L)
+            }
+        }
+        return SystemActionOutcome(false, "I tried, but $name didn't turn $stateWord.")
+    }
+
+    private suspend fun toggleOnce(
         context: Context,
         settingName: String,
         enabled: Boolean

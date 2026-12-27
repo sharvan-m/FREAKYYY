@@ -108,6 +108,7 @@ fun FreakyHomeScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val messages = controller.messages
+    var scrolledFor by rememberSaveable { mutableStateOf("") }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         controller.onMicPermissionResult(granted)
@@ -126,7 +127,14 @@ fun FreakyHomeScreen(
     val extraItems = (if (controller.isThinking) 1 else 0) + (if (controller.isListening && controller.partialTranscript.isNotBlank()) 1 else 0)
     LaunchedEffect(messages.size, controller.isThinking, controller.partialTranscript.isNotBlank()) {
         val count = messages.size + extraItems
-        if (count > 0) listState.animateScrollToItem(count - 1)
+        val now = "${controller.conversationId}:$count"
+        val before = scrolledFor
+        scrolledFor = now
+        when {
+            count == 0 || before == now -> Unit // came back from another page: stay where the user was
+            before.substringBefore(':') != "${controller.conversationId}" -> listState.scrollToItem(count - 1)
+            else -> listState.animateScrollToItem(count - 1)
+        }
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -189,7 +197,7 @@ fun FreakyHomeScreen(
             ) {
                 FreakyIconView(FreakyIcon.Check, FreakyColors.Success, 14.dp)
                 Spacer(Modifier.width(8.dp))
-                Text(toast.orEmpty(), color = FreakyColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(rememberLast(toast).orEmpty(), color = FreakyColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Column(
@@ -285,7 +293,7 @@ fun FreakyHomeScreen(
                 )
                 AnimatedVisibility(visible = controller.hint.isNotBlank() && !controller.isListening) {
                     Text(
-                        controller.hint,
+                        rememberLast(controller.hint.ifBlank { null }).orEmpty(),
                         color = FreakyColors.TextSecondary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
@@ -320,7 +328,7 @@ fun FreakyHomeScreen(
                     }
                 }
                 AnimatedVisibility(visible = pendingImage != null) {
-                    val thumb = rememberThumbnail(pendingImage?.toString().orEmpty(), 240)
+                    val thumb = rememberThumbnail(rememberLast(pendingImage)?.toString().orEmpty(), 240)
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(18.dp)).background(FreakyColors.Glass).padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -404,8 +412,8 @@ private fun HomeHeader(
             ) {
                 GlassIconButton(FreakyIcon.NewChat, "New chat", onClick = onNew)
             }
-            GlassIconButton(FreakyIcon.History, "Chat history", onClick = onHistory)
-            GlassIconButton(FreakyIcon.Settings, "Settings", onClick = onSettings)
+            GlassIconButton(FreakyIcon.History, "Chat history", Modifier.morphSource("page:history", CircleShape), onClick = onHistory)
+            GlassIconButton(FreakyIcon.Settings, "Settings", Modifier.morphSource("page:settings", CircleShape), onClick = onSettings)
         }
     }
 }
@@ -414,7 +422,11 @@ private fun HomeHeader(
 private fun EmptyState(typing: Boolean, onSuggestion: (String) -> Unit) {
     // No layout or text-size changes here while the keyboard animates: the suggestions only
     // fade (a draw-phase alpha), so typing never re-lays out the screen and nothing stutters.
-    val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+    // Plays once; coming back from Chats or Settings shows it already in place.
+    var entered by rememberSaveable { mutableStateOf(false) }
+    val firstShow = remember { !entered }
+    LaunchedEffect(Unit) { entered = true }
+    val appear = remember { MutableTransitionState(!firstShow).apply { targetState = true } }
     val chipsAlpha by androidx.compose.animation.core.animateFloatAsState(
         if (typing) 0f else 1f, tween(if (typing) 90 else 220), label = "chipsAlpha"
     )
@@ -448,7 +460,7 @@ private fun EmptyState(typing: Boolean, onSuggestion: (String) -> Unit) {
             suggestions.chunked(2).forEachIndexed { row, pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                     pair.forEachIndexed { col, s ->
-                        val chipState = remember { MutableTransitionState(false).apply { targetState = true } }
+                        val chipState = remember { MutableTransitionState(!firstShow).apply { targetState = true } }
                         AnimatedVisibility(
                             visibleState = chipState,
                             enter = fadeIn(tween(320, delayMillis = 250 + (row * 2 + col) * 60)) +
@@ -475,7 +487,9 @@ private fun EmptyState(typing: Boolean, onSuggestion: (String) -> Unit) {
 /** Fades and lifts content in the first time it is shown. */
 @Composable
 fun AppearAnimated(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val state = remember { MutableTransitionState(false).apply { targetState = true } }
+    var shown by rememberSaveable { mutableStateOf(false) }
+    val state = remember { MutableTransitionState(shown).apply { targetState = true } }
+    LaunchedEffect(Unit) { shown = true }
     AnimatedVisibility(
         visibleState = state,
         modifier = modifier,

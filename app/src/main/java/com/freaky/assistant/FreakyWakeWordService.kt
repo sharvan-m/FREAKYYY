@@ -51,7 +51,11 @@ class FreakyWakeWordService : Service() {
         private const val WAKE_GRAMMAR_JSON =
             "[\"hey freaky\", \"hey frisky\", \"hey freak\", \"hey free key\", " +
                 "\"hi freaky\", \"hello freaky\", \"ok freaky\", \"okay freaky\", " +
-                "\"freaky wake up\", \"wake up freaky\", \"wake up frisky\", \"[unk]\"]"
+                "\"freaky wake up\", \"wake up freaky\", \"wake up frisky\", " +
+                // Everyday phrases that sound close: giving the recogniser these to choose
+                // keeps it from bending them into "hey freaky".
+                "\"hey friend\", \"hey freddy\", \"hey frank\", \"hey fred\", \"hey for\", \"he\", \"hey\", \"hi\", " +
+                "\"okay\", \"hello\", \"very\", \"free\", \"friday\", \"three\", \"every\", \"the freak\", \"[unk]\"]"
 
         @Volatile
         var isRunning: Boolean = false
@@ -65,6 +69,22 @@ class FreakyWakeWordService : Service() {
             """\b(?:hey|hi|ok|okay|hello|wake\s+up)\s+(?:freaky|frisky|freak|freakie|free\s?key)\b|\bfreaky\s+wake\s+up\b""",
             RegexOption.IGNORE_CASE
         )
+
+        /** What was said after "Hey Freaky", handed over in memory so no other app can fake it. */
+        @Volatile
+        private var pendingCommand: String? = null
+
+        fun takeCommand(): String? = pendingCommand?.trim().also { pendingCommand = null }
+
+        /**
+         * Since Android 14 a background start may only use the microphone when Freaky is the
+         * default assistant. Trying anyway would crash, so wait until the app is opened.
+         */
+        fun canStartFromBackground(context: Context): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                android.service.voice.VoiceInteractionService.isActiveService(
+                    context, android.content.ComponentName(context, FreakyVoiceInteractionService::class.java)
+                )
 
         fun start(context: Context): Boolean {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
@@ -120,7 +140,11 @@ class FreakyWakeWordService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val shouldListen = AtomicBoolean(false)
+    @Volatile
     private var listenThread: Thread? = null
+    /** Loading takes about a second, so the model stays loaded while the wake word is on. */
+    private var model: Model? = null
+    private val modelLock = Any()
     private var receiverRegistered = false
     private var cooldownUntilMs = 0L
 
@@ -144,14 +168,18 @@ class FreakyWakeWordService : Service() {
         isRunning = true
         ensureNotificationChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            // Android refused the microphone from the background; opening Freaky starts it again.
+            android.util.Log.w("FreakyWake", "wake word could not start", e)
+            isRunning = false
+            stopSelf()
+            return
         }
 
         val filter = IntentFilter().apply {
@@ -169,6 +197,7 @@ class FreakyWakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!isRunning) return START_NOT_STICKY
         if (intent?.action == ACTION_STOP) {
             FreakyPreferenceManager(this).setWakeWordEnabled(false)
             stopSelf()
@@ -196,7 +225,16 @@ class FreakyWakeWordService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        val lastLoop = listenThread
         stopVoskLoop()
+        // Free the model only after the loop using it has ended.
+        Thread {
+            try { lastLoop?.join(3000L) } catch (_: InterruptedException) { }
+            if (lastLoop?.isAlive != true) synchronized(modelLock) {
+                try { model?.close() } catch (_: Exception) { }
+                model = null
+            }
+        }.start()
         if (receiverRegistered) {
             try {
                 unregisterReceiver(screenUnlockReceiver)
@@ -238,15 +276,17 @@ class FreakyWakeWordService : Service() {
 
         val thread = Thread {
             var triggered = false
-            var model: Model? = null
+            val me = Thread.currentThread()
             var recognizer: Recognizer? = null
             var record: AudioRecord? = null
             try {
-                model = Model(modelDir.absolutePath)
+                val loaded = synchronized(modelLock) {
+                    model ?: Model(modelDir.absolutePath).also { model = it }
+                }
                 recognizer = try {
-                    Recognizer(model, SAMPLE_RATE.toFloat(), WAKE_GRAMMAR_JSON)
+                    Recognizer(loaded, SAMPLE_RATE.toFloat(), WAKE_GRAMMAR_JSON)
                 } catch (_: Exception) {
-                    Recognizer(model, SAMPLE_RATE.toFloat())
+                    Recognizer(loaded, SAMPLE_RATE.toFloat())
                 }
 
                 val minBuf = AudioRecord.getMinBufferSize(
@@ -263,14 +303,13 @@ class FreakyWakeWordService : Service() {
                     minBuf
                 )
                 if (record.state != AudioRecord.STATE_INITIALIZED) {
-                    shouldListen.set(false)
                     return@Thread
                 }
                 record.startRecording()
 
                 val pcm = ShortArray(BUFFER_SAMPLES)
                 var pendingMatchCount = 0
-                while (shouldListen.get() && isRunning && !isPausedForActiveMic) {
+                while (listenThread === me && shouldListen.get() && isRunning && !isPausedForActiveMic) {
                     if (isDeviceLocked() || System.currentTimeMillis() < cooldownUntilMs) {
                         Thread.sleep(160L)
                         continue
@@ -297,11 +336,11 @@ class FreakyWakeWordService : Service() {
                     }
                     if (phrase.isNotBlank()) {
                         val (rawMatched, cmd) = extractWakeCommand(phrase)
-                        // A clear "hey/hi/ok freaky" fires at once; look-alikes (frisky, free key)
-                        // must be heard twice or in a final result, to avoid false wakes.
+                        // A clear "hey/hi/ok freaky" fires once heard twice in a row (about 0.1 s);
+                        // look-alikes (frisky, free key) need longer or a final result.
                         val strong = rawMatched && Regex("""\b(?:hey|hi|ok|okay|hello)\s+freaky\b""").containsMatchIn(phrase.lowercase())
                         pendingMatchCount = if (rawMatched) pendingMatchCount + 1 else 0
-                        val matched = rawMatched && (strong || finalized || pendingMatchCount >= 2)
+                        val matched = rawMatched && (finalized || pendingMatchCount >= (if (strong) 2 else 4))
                         if (matched) {
                             cooldownUntilMs = System.currentTimeMillis() + 3500L
                             recognizer.reset()
@@ -312,9 +351,9 @@ class FreakyWakeWordService : Service() {
                     }
                 }
             } catch (_: Exception) {
-                shouldListen.set(false)
             } finally {
-                shouldListen.set(false)
+                // Only the current loop may switch listening off; an older one is already replaced.
+                if (listenThread === me) shouldListen.set(false)
                 try {
                     record?.stop()
                 } catch (_: Exception) {
@@ -327,13 +366,9 @@ class FreakyWakeWordService : Service() {
                     recognizer?.close()
                 } catch (_: Exception) {
                 }
-                try {
-                    model?.close()
-                } catch (_: Exception) {
-                }
                 // The loop also ends when the mic was briefly busy or failed. Unless it was stopped
                 // on purpose (or just woke Freaky), keep trying instead of going quiet for good.
-                if (!triggered && isRunning && !isPausedForActiveMic && listenThread === Thread.currentThread()) {
+                if (!triggered && isRunning && !isPausedForActiveMic && listenThread === me) {
                     mainHandler.post { scheduleRestart() }
                 }
             }
@@ -372,7 +407,7 @@ class FreakyWakeWordService : Service() {
         val launchIntent = Intent(this, FreakyAssistActivity::class.java).apply {
             action = MainActivity.ACTION_ASSIST_WAKE
             if (command.isNotBlank()) {
-                putExtra(MainActivity.EXTRA_WAKE_COMMAND, command)
+                pendingCommand = command
             } else {
                 putExtra(MainActivity.EXTRA_VOICE_TRIGGER, true)
             }
@@ -391,7 +426,7 @@ class FreakyWakeWordService : Service() {
 
     private var restartPending = false
 
-    /** Restarts listening as soon as Freaky is closed and the phone is unlocked, checking every 1.2 s. */
+    /** Restarts listening as soon as Freaky is closed and the phone is unlocked, checking often. */
     private fun scheduleRestart() {
         if (restartPending) return
         restartPending = true
@@ -403,7 +438,7 @@ class FreakyWakeWordService : Service() {
                 restartPending = false
                 startVoskLoop()
             } else {
-                mainHandler.postDelayed({ attempt() }, 1200L)
+                mainHandler.postDelayed({ attempt() }, 300L)
             }
         }
         mainHandler.postDelayed({ attempt() }, 1200L)

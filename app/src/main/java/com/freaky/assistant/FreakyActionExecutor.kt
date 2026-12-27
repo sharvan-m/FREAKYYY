@@ -201,6 +201,17 @@ object FreakyActionExecutor {
                     )
                 }
             }
+            FreakyCommandType.MEMORY_FORGET -> FreakyExecutionOutcome.Completed(
+                if (FreakyMemoryStore(context).forget(command.target)) {
+                    "Okay, I've forgotten your ${command.target}."
+                } else {
+                    "I don't have your ${command.target} saved."
+                }
+            )
+            FreakyCommandType.DEVICE_INFO -> finish(
+                FreakySystemActions.deviceInfo(context, command.target),
+                preferOutcomeMessage = true
+            )
             FreakyCommandType.WIFI_INFO -> finish(
                 FreakySystemActions.getConnectedWifiInfo(context),
                 preferOutcomeMessage = true
@@ -274,7 +285,17 @@ object FreakyActionExecutor {
                         onProgress = onProgress,
                         confirmSend = confirm
                     )
-                    FreakyExecutionOutcome.Completed(outcome.message)
+                    // Trust the chat's title, not the AI: a group called "You" looks right to it.
+                    val rightChat = FreakyAccessibilityService.instance?.captureScreenState()
+                        ?.let { FreakyAutomationAgent.isOwnChatOpen(it) } == true
+                    FreakyExecutionOutcome.Completed(
+                        if (outcome.success && outcome.message != FreakyAutomationAgent.OWN_CHAT_OPENED && !rightChat) {
+                            FreakyRouteStore.forget(context, FreakySystemActions.WHATSAPP_SELF_CHAT_GOAL)
+                            FreakyAutomationAgent.OWN_CHAT_NOT_FOUND
+                        } else {
+                            outcome.message
+                        }
+                    )
                 }
             }
             FreakyCommandType.SMS -> {
@@ -328,7 +349,18 @@ object FreakyActionExecutor {
             }
             FreakyCommandType.OFFSCREEN_TASK -> {
                 val goal = command.message.ifBlank { command.reply }
-                val outcome = FreakyAutomationAgent.runOffscreenTask(
+                // Messages go on-screen, where Freaky can show the text and ask before sending.
+                val outcome = if (FreakyAutomationAgent.needsSend(goal)) FreakyAutomationAgent.runTask(
+                    context = context,
+                    goal = goal,
+                    apiKey = apiKey,
+                    backupApiKey = backupApiKey,
+                    initialAppHint = command.appName,
+                    appManager = appManager,
+                    appMatcher = appMatcher,
+                    onProgress = onProgress,
+                    confirmSend = confirm
+                ) else FreakyAutomationAgent.runOffscreenTask(
                     context = context,
                     goal = goal,
                     apiKey = apiKey,
@@ -373,9 +405,7 @@ object FreakyActionExecutor {
             AppMatchType.DIRECT -> {
                 val app = result.apps.firstOrNull()
                     ?: return FreakyExecutionOutcome.Completed("I couldn't identify that app.")
-                if (result.requiresConfirmation) {
-                    confirmOpen(app)
-                } else if (appManager.launchApp(app)) {
+                if (appManager.launchApp(app)) {
                     FreakyExecutionOutcome.Completed("Opening ${app.name}")
                 } else {
                     FreakyExecutionOutcome.Completed("I couldn't open ${app.name}.")
@@ -384,7 +414,13 @@ object FreakyActionExecutor {
             AppMatchType.SUGGESTION -> {
                 val app = result.apps.firstOrNull()
                     ?: return FreakyExecutionOutcome.Completed(result.message)
-                confirmOpen(app)
+                if (app.name.equals(FreakyCommandHandler.normalizeAppQuery(command.appName), ignoreCase = true) &&
+                    appManager.launchApp(app)
+                ) {
+                    FreakyExecutionOutcome.Completed("Opening ${app.name}")
+                } else {
+                    confirmOpen(app)
+                }
             }
             AppMatchType.MULTIPLE -> FreakyExecutionOutcome.NeedsChoice(
                 FreakyPendingChoice(

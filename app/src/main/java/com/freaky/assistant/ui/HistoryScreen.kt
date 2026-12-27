@@ -1,6 +1,5 @@
 package com.freaky.assistant.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -63,10 +62,10 @@ fun FreakyHistoryScreen(
     onDelete: (FreakyConversation) -> Unit,
     onBack: () -> Unit,
     onTogglePin: (FreakyConversation) -> Unit = {},
-    onRename: (FreakyConversation, String) -> Unit = { _, _ -> }
+    onRename: (FreakyConversation, String) -> Unit = { _, _ -> },
+    loading: Boolean = false
 ) {
-    BackHandler { onBack() }
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var confirmDeleteId by remember { mutableStateOf<Long?>(null) }
 
     val filtered = remember(conversations, query) {
@@ -121,7 +120,7 @@ fun FreakyHistoryScreen(
             ) { empty ->
                 if (empty) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (loading) ThinkingDots() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             FreakyIconView(FreakyIcon.History, FreakyColors.TextTertiary, 40.dp)
                             Spacer(Modifier.height(12.dp))
                             Text(
@@ -142,7 +141,7 @@ fun FreakyHistoryScreen(
                                 SectionLabel(bucket, Modifier.padding(top = 12.dp).animateItem())
                             }
                             items(items, key = { it.id }) { convo ->
-                                Box(Modifier.animateItem()) {
+                                Box(Modifier.animateItem().morphSource("chat:${convo.id}")) {
                                     AppearAnimated {
                                         ConversationCard(
                                             convo = convo,
@@ -242,7 +241,11 @@ private fun ConversationCard(
             }
         }
         AnimatedVisibility(visible = showActions && !confirmingDelete) {
-            if (renaming) {
+            AnimatedContent(
+                renaming,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                label = "rename"
+            ) { editing -> if (editing) {
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     SearchField(newName, { newName = it.take(60) }, "Chat name", Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
@@ -253,7 +256,7 @@ private fun ConversationCard(
                     FreakyButton(if (convo.pinned) "Unpin" else "Pin", FreakyButtonStyle.Secondary, onClick = onTogglePin)
                     FreakyButton("Rename", FreakyButtonStyle.Secondary) { renaming = true }
                 }
-            }
+            } }
         }
         AnimatedVisibility(visible = confirmingDelete) {
             Row(

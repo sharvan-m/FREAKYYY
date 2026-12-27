@@ -5,13 +5,6 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.freaky.assistant.ui.FreakyHistoryScreen
 import com.freaky.assistant.ui.FreakyOnboardingScreen
 import com.freaky.assistant.ui.LocalAuroraShared
+import com.freaky.assistant.ui.MorphNavHost
 import com.freaky.assistant.ui.SharedAurora
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,7 +39,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        consumeWakeIntent(intent)
+        // A recreated screen gets its old intent again; what it asked for has already been done.
+        if (savedInstanceState == null) consumeWakeIntent(intent)
         setContent {
             FreakyTheme {
                 FreakyApp(
@@ -80,7 +75,9 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeWakeIntent(intent: Intent?) {
         intent ?: return
-        val cmd = intent.getStringExtra(EXTRA_WAKE_COMMAND)?.trim()
+        // Any app can open this screen, so words inside an intent are never obeyed. Only the
+        // developer's debug build accepts them, for testing over USB.
+        val cmd = if (BuildConfig.DEBUG) intent.getStringExtra(EXTRA_WAKE_COMMAND)?.trim() else null
         val assist = intent.action == Intent.ACTION_ASSIST ||
             intent.action == Intent.ACTION_VOICE_COMMAND ||
             intent.action == ACTION_ASSIST_WAKE ||
@@ -97,7 +94,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Onboarding, Home, History, Settings }
+private enum class Screen(val depth: Int) { Onboarding(0), Home(1), History(2), Settings(2) }
 
 @Composable
 private fun FreakyApp(
@@ -122,12 +119,14 @@ private fun FreakyApp(
     var screen by rememberSaveable {
         mutableStateOf(if (preferenceManager.isOnboarded()) Screen.Home else Screen.Onboarding)
     }
-    var history by remember { mutableStateOf<List<FreakyConversation>>(emptyList()) }
+    var history by remember { mutableStateOf<List<FreakyConversation>?>(null) }
+    // Set while a chat picked from the list is opening, so Home grows out of that card.
+    var chatOrigin by remember { mutableStateOf<String?>(null) }
     var historyTick by remember { mutableIntStateOf(0) }
 
     // Chats are read from disk off the main thread, so opening Chats never stalls the animation.
     LaunchedEffect(screen, historyTick) {
-        if (screen == Screen.History) {
+        if (screen == Screen.History || history == null) { // ready before Chats is first opened
             history = withContext(Dispatchers.IO) { controller.listConversations() }
         }
     }
@@ -157,16 +156,22 @@ private fun FreakyApp(
     // One animated aurora behind every screen; screens draw only their content on top.
     SharedAurora {
         CompositionLocalProvider(LocalAuroraShared provides true) {
-            AnimatedContent(
-                targetState = screen,
-                transitionSpec = {
-                    val forward = targetState.ordinal > initialState.ordinal
-                    (fadeIn(tween(180)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 10 else -it / 10 }) togetherWith
-                        fadeOut(tween(120))
+            MorphNavHost(
+                target = screen.name,
+                depth = { Screen.valueOf(it).depth },
+                backTo = { if (it == Screen.History.name || it == Screen.Settings.name) Screen.Home.name else null },
+                originKey = {
+                    when (it) {
+                        Screen.History.name -> if (chatOrigin == null) "page:history" else null
+                        Screen.Settings.name -> "page:settings"
+                        Screen.Home.name -> chatOrigin
+                        else -> null
+                    }
                 },
-                label = "screens"
+                onBack = { screen = Screen.Home },
+                onSettled = { if (screen == Screen.Home) chatOrigin = null }
             ) { current ->
-                when (current) {
+                when (Screen.valueOf(current)) {
                     Screen.Onboarding -> FreakyOnboardingScreen(
                         preferenceManager = preferenceManager,
                         onFinished = { screen = Screen.Home }
@@ -177,9 +182,11 @@ private fun FreakyApp(
                         onOpenSettings = { screen = Screen.Settings }
                     )
                     Screen.History -> FreakyHistoryScreen(
-                        conversations = history,
+                        conversations = history.orEmpty(),
+                        loading = history == null,
                         currentId = controller.conversationId,
                         onOpen = { convo ->
+                            chatOrigin = "chat:${convo.id}" // the chat opens out of its card
                             controller.openConversation(convo)
                             screen = Screen.Home
                         },

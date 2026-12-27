@@ -42,6 +42,10 @@ class FreakyVoiceInteractionService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         instance = this
+        // Runs after a restart too, when only the default assistant may use the microphone.
+        if (!FreakyWakeWordService.isRunning && FreakyPreferenceManager(this).isWakeWordEnabled()) {
+            FreakyWakeWordService.start(this)
+        }
     }
 
     override fun onShutdown() {

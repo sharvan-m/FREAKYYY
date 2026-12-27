@@ -84,13 +84,14 @@ class FreakyAppManager(private val context: Context) {
         return bmp
     }
 
-    fun launchApp(app: FreakyApp): Boolean {
+    fun launchApp(app: FreakyApp, fresh: Boolean = false): Boolean {
         return try {
             val launchIntent =
                 packageManager.getLaunchIntentForPackage(app.packageName)
                     ?: return false
 
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (fresh) launchIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
             context.startActivity(launchIntent)
             true
         } catch (e: Exception) {

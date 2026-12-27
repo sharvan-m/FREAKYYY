@@ -51,7 +51,9 @@ data class UiElementNode(
 data class ScreenSnapshot(
     val packageName: String,
     val summary: String,
-    val elements: List<UiElementNode>
+    val elements: List<UiElementNode>,
+    /** Changes only when the app's own content does, not when a clock or timer ticks. */
+    val signature: Int = summary.hashCode()
 )
 
 enum class ToggleAttemptStatus {
@@ -68,8 +70,14 @@ data class ToggleAttemptResult(
 data class CapturedScreenImage(
     val base64Jpeg: String,
     val widthPx: Int,
-    val heightPx: Int
-)
+    val heightPx: Int,
+    /** 16x16 brightness grid, to tell whether a screen without readable text has changed. */
+    val look: IntArray = IntArray(0)
+) {
+    fun looksLike(other: CapturedScreenImage?): Boolean =
+        other != null && look.isNotEmpty() && look.size == other.look.size &&
+            look.indices.sumOf { kotlin.math.abs(look[it] - other.look[it]) } < look.size * 3
+}
 
 /**
  * Accessibility controller enabling Freaky to inspect screens, toggle protected system switches
@@ -84,6 +92,15 @@ class FreakyAccessibilityService : AccessibilityService() {
             private set
 
         fun isConnected(): Boolean = instance != null
+
+        /** Whoever started the running task; called when Stop is tapped on the island. */
+        @Volatile
+        var onStopTapped: (() -> Unit)? = null
+
+        /** A finished task waits this long before the island goes, so the next one can take it over. */
+        private const val HIDE_GRACE_MS = 260L
+        /** Send / Don't send ignore taps this long, so a finger already on its way can't press them. */
+        private const val CONFIRM_GUARD_MS = 800L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -95,11 +112,13 @@ class FreakyAccessibilityService : AccessibilityService() {
     private var overlayConfirmQuestion: TextView? = null
     private var overlayConfirmYes: TextView? = null
     private var overlayConfirmNo: TextView? = null
-    private var overlayOrbAnimator: android.animation.ObjectAnimator? = null
-    private var overlayPillText: TextView? = null
     private var overlayStopButton: TextView? = null
     private var overlayExpand: ((Boolean) -> Unit)? = null
     private var overlayTouchView: android.view.View? = null
+    private var overlayStopSmall: TextView? = null
+    private var overlayFinish: ((Boolean?, () -> Unit) -> Unit)? = null
+    private var overlayAsking = false
+    private var pendingHide: Runnable? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -113,7 +132,7 @@ class FreakyAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        hideStatusOverlay()
+        removeOverlayNow()
         if (instance === this) {
             instance = null
         }
@@ -121,7 +140,7 @@ class FreakyAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        hideStatusOverlay()
+        removeOverlayNow()
         if (instance === this) {
             instance = null
         }
@@ -132,10 +151,10 @@ class FreakyAccessibilityService : AccessibilityService() {
     fun showStatusOverlay(stepTag: String, statusText: String, onStop: (() -> Unit)? = null) {
         mainHandler.post {
             try {
-                overlayStopAction = onStop
+                cancelPendingHide()
+                if (onStop != null) overlayStopAction = onStop
                 if (overlayView == null) createOverlayView()
                 overlayStepView?.text = stepTag.trim()
-                overlayPillText?.text = stepTag.trim()
                 val newText = statusText.trim().replaceFirstChar { it.uppercase() }
                 overlayStatusView?.let { tv ->
                     if (tv.text?.toString() != newText) {
@@ -157,17 +176,31 @@ class FreakyAccessibilityService : AccessibilityService() {
     fun showConfirmation(question: String, yesLabel: String, noLabel: String, onResult: (Boolean) -> Unit) {
         mainHandler.post {
             try {
+                cancelPendingHide()
                 if (overlayView == null) createOverlayView()
+                overlayAsking = true
                 overlayConfirmQuestion?.text = question
-                overlayConfirmYes?.text = yesLabel
-                overlayConfirmNo?.text = noLabel
-                overlayConfirmYes?.setOnClickListener { clearConfirmation(); onResult(true) }
-                overlayConfirmNo?.setOnClickListener { clearConfirmation(); onResult(false) }
-                overlayExpand?.invoke(true) // a question always opens the island
-                overlayStopButton?.visibility = android.view.View.GONE
-                overlayConfirmBox?.visibility = android.view.View.VISIBLE
+                val readyAt = android.os.SystemClock.uptimeMillis() + CONFIRM_GUARD_MS
+                fun wire(button: TextView?, label: String, value: Boolean) {
+                    button ?: return
+                    button.text = label
+                    button.animate().cancel()
+                    button.alpha = 0.45f
+                    button.animate().alpha(1f).setStartDelay(CONFIRM_GUARD_MS - 200L).setDuration(200L).start()
+                    button.setOnClickListener {
+                        if (android.os.SystemClock.uptimeMillis() < readyAt) return@setOnClickListener
+                        clearConfirmation()
+                        onResult(value)
+                    }
+                }
+                wire(overlayConfirmYes, yesLabel, true)
+                wire(overlayConfirmNo, noLabel, false)
+                overlayStopButton?.visibility = View.GONE
+                overlayConfirmBox?.visibility = View.VISIBLE
+                overlayStopSmall?.visibility = View.VISIBLE
                 overlayConfirmBox?.alpha = 0f
                 overlayConfirmBox?.animate()?.alpha(1f)?.setDuration(180)?.start()
+                overlayExpand?.invoke(true) // a question always opens the island
             } catch (_: Exception) {
             }
         }
@@ -175,45 +208,82 @@ class FreakyAccessibilityService : AccessibilityService() {
 
     fun clearConfirmation() {
         mainHandler.post {
-            overlayConfirmBox?.visibility = android.view.View.GONE
-            overlayStopButton?.visibility = android.view.View.VISIBLE
+            overlayAsking = false
+            overlayConfirmBox?.visibility = View.GONE
+            overlayStopSmall?.visibility = View.GONE
+            overlayStopButton?.visibility = View.VISIBLE
         }
     }
 
-    fun hideStatusOverlay() {
+    private fun cancelPendingHide() {
+        pendingHide?.let { mainHandler.removeCallbacks(it) }
+        pendingHide = null
+    }
+
+    /**
+     * Ends the island: a short tick ([success] true) or red mark (false), then it shrinks into the
+     * camera. If another step shows it again right away, the same island simply carries on.
+     */
+    fun hideStatusOverlay(success: Boolean? = null) {
         mainHandler.post {
-            overlayTouchView?.let { tv ->
-                try { (getSystemService(WINDOW_SERVICE) as? WindowManager)?.removeView(tv) } catch (_: Exception) { }
+            if (overlayView == null) return@post
+            cancelPendingHide()
+            val hide = Runnable {
+                pendingHide = null
+                val finish = overlayFinish
+                val (view, touch) = detachOverlay()
+                if (view == null) return@Runnable
+                touch?.let { removeWindow(it) }
+                if (finish != null) finish(success) { removeWindow(view) } else removeWindow(view)
             }
-            overlayTouchView = null
-            val view = overlayView
-            if (view != null) {
-                // Shrink back into the camera, then remove.
-                view.animate().scaleX(0.35f).scaleY(0.5f).alpha(0f).setDuration(220).withEndAction {
-                    try {
-                        (getSystemService(WINDOW_SERVICE) as? WindowManager)?.removeView(view)
-                    } catch (_: Exception) {
-                    }
-                }.start()
-            }
-            try {
-                overlayOrbAnimator?.cancel()
-            } catch (_: Exception) {
-            } finally {
-                overlayView = null
-                overlayStepView = null
-                overlayStatusView = null
-                overlayStopAction = null
-                overlayConfirmBox = null
-                overlayConfirmQuestion = null
-                overlayConfirmYes = null
-                overlayConfirmNo = null
-                overlayOrbAnimator = null
-                overlayPillText = null
-                overlayStopButton = null
-                overlayExpand = null
-            }
+            pendingHide = hide
+            mainHandler.postDelayed(hide, HIDE_GRACE_MS)
         }
+    }
+
+    private fun stopFromIsland() {
+        val stopTask = overlayStopAction
+        val stopOwner = onStopTapped
+        hideStatusOverlay(null)
+        stopTask?.invoke()
+        stopOwner?.invoke()
+    }
+
+    private fun removeWindow(view: View) {
+        try {
+            (getSystemService(WINDOW_SERVICE) as? WindowManager)?.removeView(view)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** The service is going away: no time for an animation. */
+    private fun removeOverlayNow() {
+        mainHandler.post {
+            cancelPendingHide()
+            val (view, touch) = detachOverlay()
+            touch?.let { removeWindow(it) }
+            view?.let { removeWindow(it) }
+        }
+    }
+
+    /** Forgets the current island, so a new task can never draw into one that is closing. */
+    private fun detachOverlay(): Pair<View?, View?> {
+        val views = Pair<View?, View?>(overlayView, overlayTouchView)
+        overlayView = null
+        overlayTouchView = null
+        overlayStepView = null
+        overlayStatusView = null
+        overlayStopAction = null
+        overlayConfirmBox = null
+        overlayConfirmQuestion = null
+        overlayConfirmYes = null
+        overlayConfirmNo = null
+        overlayStopButton = null
+        overlayStopSmall = null
+        overlayExpand = null
+        overlayFinish = null
+        overlayAsking = false
+        return views
     }
 
     private fun createOverlayView() {
@@ -235,10 +305,14 @@ class FreakyAccessibilityService : AccessibilityService() {
         val holeW = cutout?.width() ?: 0
         val statusBar = resources.getIdentifier("status_bar_height", "dimen", "android")
             .takeIf { it > 0 }?.let { resources.getDimensionPixelSize(it) } ?: dp(28)
-        val centerY = cutout?.centerY() ?: (statusBar / 2)
-        // Compact: only around the camera, so the clock, notification and network icons stay visible.
-        val pillH = maxOf(dp(30), (cutout?.height() ?: 0) + dp(10))
-        val pillW = holeW + dp(84)
+        // Some phones report the camera area from the top edge of the screen down; the round
+        // camera itself is then the bottom part of it.
+        val centerY = cutout?.let { if (it.height() > it.width()) it.bottom - it.width() / 2 else it.centerY() } ?: (statusBar / 2)
+        // Same size as the phone's own island: room for the orb on one side of the camera and the
+        // time on the other, while the clock and network icons stay visible.
+        val pillH = maxOf(dp(37), minOf(cutout?.height() ?: 0, holeW) + dp(6))
+        val pillSide = dp(64)
+        val pillW = holeW + pillSide * 2
         val cardW = screenW - dp(32)
         val white = Color.WHITE
         val muted = Color.parseColor("#9AA4BF")
@@ -257,20 +331,42 @@ class FreakyAccessibilityService : AccessibilityService() {
 
         val root = android.widget.FrameLayout(this)
 
-        // ---------- Collapsed pill: [orb Step 3]  (camera)  [wave] ----------
+        // ---------- Collapsed pill: [orb]  (camera)  [0:24] - the card, shrunk ----------
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(10), 0)
-            background = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = pillH / 2f }
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.BLACK, Color.BLACK, Color.parseColor("#14244A"))
+            ).apply { cornerRadius = pillH / 2f }
         }
-        val pillOrb = orbView(18)
-        pill.addView(pillOrb)
-        val pillText: TextView? = null
-        pill.addView(android.view.View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        pill.addView(android.view.View(this), LinearLayout.LayoutParams(holeW + dp(8), 1))
-        val wave = WaveView(this)
-        pill.addView(wave, LinearLayout.LayoutParams(dp(22), dp(14)))
+        val pillOrb = orbView(21)
+        pill.addView(android.widget.FrameLayout(this).apply {
+            setPadding(dp(9), 0, 0, 0)
+            addView(pillOrb, android.widget.FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER_VERTICAL or Gravity.START))
+        }, LinearLayout.LayoutParams(pillSide, LinearLayout.LayoutParams.MATCH_PARENT))
+        pill.addView(View(this), LinearLayout.LayoutParams(holeW, 1))
+        val pillText = TextView(this).apply {
+            text = "0:00"
+            setTextColor(white)
+            // dp, not sp: a large system font must not push the time under the camera.
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            isSingleLine = true
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            setPadding(0, 0, dp(13), 0)
+        }
+        pill.addView(pillText, LinearLayout.LayoutParams(pillSide, LinearLayout.LayoutParams.MATCH_PARENT))
+        val spin = android.animation.ObjectAnimator.ofFloat(pillOrb, View.ROTATION, 0f, 360f).apply {
+            duration = 2600L
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+        }
+        pillOrb.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = spin.start()
+            override fun onViewDetachedFromWindow(v: View) = spin.cancel()
+        })
         // One fixed-size window holds everything; only the black shape inside it animates.
         val pillYAbs = (centerY - pillH / 2).coerceAtLeast(0)
         val winY = minOf(dp(6), pillYAbs)
@@ -375,10 +471,7 @@ class FreakyAccessibilityService : AccessibilityService() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             background = GradientDrawable().apply { setColor(Color.parseColor("#E5484D")); cornerRadius = dpf(16f) }
-            setOnClickListener {
-                overlayStopAction?.invoke()
-                hideStatusOverlay()
-            }
+            setOnClickListener { stopFromIsland() }
         }
         card.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(18) })
 
@@ -413,6 +506,16 @@ class FreakyAccessibilityService : AccessibilityService() {
         buttons.addView(no, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(10) })
         buttons.addView(yes, LinearLayout.LayoutParams(0, dp(48), 1f))
         confirm.addView(buttons)
+        // The whole task can be stopped while it waits for an answer, too.
+        val stopSmall = TextView(this).apply {
+            text = "Stop task"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#FF7B80"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setOnClickListener { stopFromIsland() }
+        }
+        confirm.addView(stopSmall, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(6) })
         card.addView(confirm)
         root.addView(card, android.widget.FrameLayout.LayoutParams(cardW, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = cardTop
@@ -567,53 +670,42 @@ class FreakyAccessibilityService : AccessibilityService() {
             override fun run() {
                 if (overlayView !== root) return
                 val secs = (android.os.SystemClock.elapsedRealtime() - started) / 1000
-                timeTv.text = String.format(Locale.US, "%d:%02d", secs / 60, secs % 60)
+                val clock = String.format(Locale.US, "%d:%02d", secs / 60, secs % 60)
+                timeTv.text = clock
+                // Shrunk while a question waits: say so instead of the time.
+                pillText.text = if (overlayAsking) "Reply" else clock
                 mainHandler.postDelayed(this, 1000L)
             }
         }
         overlayView = root
         overlayStepView = stepTv
         overlayStatusView = cardStatus
-        overlayPillText = pillText
+        overlayStopSmall = stopSmall
+        // Card back to pill, a moment of tick or red mark, then into the camera.
+        overlayFinish = { success, done ->
+            touchView.setOnClickListener(null)
+            val wasOpen = expanded
+            if (success != null) {
+                spin.cancel()
+                pillText.text = if (success) "\u2713" else "\u2715"
+                pillText.setTextColor(Color.parseColor(if (success) "#5BE8A5" else "#FF6B70"))
+                pillText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
+            }
+            if (wasOpen) setExpanded(false)
+            root.pivotX = cardW / 2f
+            root.pivotY = pillTop + pillH / 2f
+            root.animate().scaleX(0.25f).scaleY(0.6f).alpha(0f)
+                .setStartDelay((if (wasOpen) 340L else 0L) + (if (success != null) 750L else 0L))
+                .setDuration(260L)
+                .setInterpolator(android.view.animation.PathInterpolator(0.32f, 0f, 0.67f, 0f))
+                .withEndAction(done).start()
+        }
         overlayConfirmBox = confirm
         overlayConfirmQuestion = question
         overlayConfirmYes = yes
         overlayConfirmNo = no
         overlayStopButton = stopBtn
         mainHandler.post(ticker)
-    }
-
-    /** Four live bars, like the audio wave on the user's Dynamic Island. */
-    private class WaveView(context: android.content.Context) : android.view.View(context) {
-        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            shader = null
-            color = Color.parseColor("#7FD8FF")
-            strokeCap = android.graphics.Paint.Cap.ROUND
-        }
-        private var phase = 0f
-        private val animator = android.animation.ValueAnimator.ofFloat(0f, (2 * Math.PI).toFloat()).apply {
-            duration = 900
-            repeatCount = android.animation.ValueAnimator.INFINITE
-            interpolator = android.view.animation.LinearInterpolator()
-            addUpdateListener { phase = it.animatedValue as Float; invalidate() }
-        }
-        override fun onAttachedToWindow() { super.onAttachedToWindow(); animator.start() }
-        override fun onDetachedFromWindow() { animator.cancel(); super.onDetachedFromWindow() }
-        override fun onDraw(canvas: android.graphics.Canvas) {
-            val bars = 4
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val stroke = h * 0.18f
-            paint.strokeWidth = stroke
-            val gap = stroke * 1.9f
-            val startX = w - stroke / 2 - (bars - 1) * gap
-            for (i in 0 until bars) {
-                val amp = 0.35f + 0.65f * kotlin.math.abs(kotlin.math.sin(phase + i * 0.9f))
-                val bh = (h - stroke) * amp
-                val x = startX + i * gap
-                canvas.drawLine(x, h / 2 - bh / 2, x, h / 2 + bh / 2, paint)
-            }
-        }
     }
 
     /** Indeterminate progress: a soft highlight sweeping along a thin track. */
@@ -685,6 +777,11 @@ class FreakyAccessibilityService : AccessibilityService() {
                     val shortClass = el.className.substringAfterLast('.')
                     val shortId = el.viewId.substringAfterLast('/')
                     append("[${el.index}] \"$shortClass\"")
+                    if (el.editable) {
+                        // Leftover text in a search box must not look like a search result.
+                        val hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && el.nodeInfo.isShowingHintText
+                        append(if (el.label.isBlank() || hint) " EMPTY TEXT BOX" else " TEXT BOX already containing")
+                    }
                     if (el.label.isNotBlank()) append(" \"${el.label}\"")
                     if (shortId.isNotBlank()) append(" id=$shortId")
                     if (flags.isNotBlank()) append(" ($flags)")
@@ -697,7 +794,10 @@ class FreakyAccessibilityService : AccessibilityService() {
         return ScreenSnapshot(
             packageName = activePackage,
             summary = summary.trim(),
-            elements = elements
+            elements = elements,
+            signature = elements.filterNot { it.nodeInfo.packageName?.toString() == "com.android.systemui" }
+                .joinToString("|") { "${it.label.replace(CLOCK, "")}@${it.bounds.left},${it.bounds.top},${it.checked}" }
+                .hashCode()
         )
     }
 
@@ -743,6 +843,40 @@ class FreakyAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Moves the slider described as [label] to [fraction] (0..1) and returns once [reached] is
+     * true. Some sliders ignore the accessibility action, so then tap the spot like a finger.
+     */
+    suspend fun setSlider(label: String, fraction: Float, reached: () -> Boolean): Boolean {
+        val start = System.currentTimeMillis()
+        var slider: UiElementNode? = null
+        while (slider == null && System.currentTimeMillis() - start < 3000L) {
+            delay(120L)
+            slider = captureScreenState(110).elements.firstOrNull {
+                it.label.equals(label, ignoreCase = true) &&
+                    (it.nodeInfo.rangeInfo != null || it.className.endsWith("SeekBar"))
+            }
+        }
+        val node = slider ?: return false
+        node.nodeInfo.rangeInfo?.let { range ->
+            val value = range.min + (range.max - range.min) * fraction.coerceIn(0f, 1f)
+            val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
+            node.nodeInfo.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
+            delay(200L)
+            if (reached()) return true
+        }
+        delay(350L) // let the page finish sliding in
+        val b = Rect().also { node.nodeInfo.refresh(); node.nodeInfo.getBoundsInScreen(it) }
+        // The track is inset by about half the thumb; try the likely insets until it lands.
+        for (inset in listOf(0.5f, 0f, 0.9f)) {
+            val pad = b.height() * inset
+            dispatchTap(b.left + pad + (b.width() - 2 * pad) * fraction.coerceIn(0.005f, 0.995f), b.exactCenterY())
+            delay(300L)
+            if (reached()) return true
+        }
+        return false
+    }
+
     fun scroll(direction: String): Boolean {
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.toFloat()
@@ -751,11 +885,11 @@ class FreakyAccessibilityService : AccessibilityService() {
         val centerY = height * 0.5f
 
         val (startX, startY, endX, endY) = when (direction.trim().lowercase(Locale.ROOT)) {
-            // Short, slow swipes so lists move about half a screen instead of flinging past content.
-            "up" -> listOf(centerX, height * 0.40f, centerX, height * 0.62f)
+            // Slow swipes so lists move a little over half a screen instead of flinging past content.
+            "up" -> listOf(centerX, height * 0.32f, centerX, height * 0.72f)
             "left" -> listOf(width * 0.2f, centerY, width * 0.8f, centerY)
             "right" -> listOf(width * 0.8f, centerY, width * 0.2f, centerY)
-            else -> listOf(centerX, height * 0.62f, centerX, height * 0.40f) // down
+            else -> listOf(centerX, height * 0.72f, centerX, height * 0.32f) // down
         }
         val durationMs = if (direction.trim().lowercase(Locale.ROOT) in setOf("left", "right")) 300L else 850L
         return dispatchSwipe(startX, startY, endX, endY, durationMs)
@@ -875,6 +1009,8 @@ class FreakyAccessibilityService : AccessibilityService() {
         var bestScore = Int.MIN_VALUE
 
         for (root in roots) {
+            // Freaky's own chat bubble "turn off bluetooth" is not the Bluetooth switch.
+            if (root.packageName?.toString() == packageName) continue
             val allNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(root, allNodes)
             for (node in allNodes) {
@@ -992,23 +1128,49 @@ class FreakyAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private val CLOCK = Regex("""\b\d{1,2}:\d{2}(:\d{2})?\b""")
+
+    /**
+     * What the user can really touch, front to back: app windows first (a menu before the page
+     * behind it), then system windows. Pages fully covered by a menu are left out, so they
+     * can't use up the element limit or be tapped by mistake.
+     */
     private fun collectRootNodes(): List<AccessibilityNodeInfo> {
         val list = mutableListOf<AccessibilityNodeInfo>()
         try {
-            rootInActiveWindow?.let { list.add(it) }
+            val (apps, others) = windows.orEmpty().sortedByDescending { it.layer }
+                .partition { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            val covering = mutableListOf<Rect>()
+            for (window in apps) {
+                val bounds = Rect().also { window.getBoundsInScreen(it) }
+                if (covering.any { it.contains(bounds) }) continue
+                val root = window.root ?: continue
+                list.add(root)
+                covering.add(bounds)
+            }
+            others.forEach { w -> w.root?.let { list.add(it) } }
         } catch (_: Exception) {
         }
-        try {
-            windows?.sortedByDescending { it.layer }?.forEach { win ->
-                val r = win.root
-                if (r != null && list.none { it == r }) {
-                    list.add(r)
-                }
+        if (list.isEmpty()) {
+            try {
+                rootInActiveWindow?.let { list.add(it) }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
         return list
     }
+
+    /** The whole display, including the areas behind the status and navigation bars. */
+    internal fun fullScreenSize(): Pair<Int, Int> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = (getSystemService(WINDOW_SERVICE) as WindowManager).maximumWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val m = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(m)
+            m.widthPixels to m.heightPixels
+        }
 
     private fun isOverlayRoot(root: AccessibilityNodeInfo): Boolean {
         val currentOverlay = overlayView ?: return false
@@ -1152,10 +1314,8 @@ class FreakyAccessibilityService : AccessibilityService() {
     fun tapBounds(bounds: Rect): Boolean = dispatchTap(bounds.exactCenterX(), bounds.exactCenterY())
 
     fun dispatchTapNormalized(xNorm: Int, yNorm: Int): Boolean {
-        val metrics = resources.displayMetrics
-        val x = (xNorm.coerceIn(0, 1000) / 1000f) * metrics.widthPixels
-        val y = (yNorm.coerceIn(0, 1000) / 1000f) * metrics.heightPixels
-        return dispatchTap(x, y)
+        val (width, height) = fullScreenSize() // the screenshot the AI looks at is the full display
+        return dispatchTap(xNorm.coerceIn(0, 1000) / 1000f * width, yNorm.coerceIn(0, 1000) / 1000f * height)
     }
 
     suspend fun captureScreenshotBase64(
@@ -1164,35 +1324,26 @@ class FreakyAccessibilityService : AccessibilityService() {
     ): CapturedScreenImage? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
 
-        val hadOverlay = overlayView != null
+        // On Android 14+ the app's own window is captured, so the island never has to blink off.
+        val windowShot = topFullScreenWindowId()?.let { id ->
+            requestScreenshot { callback -> takeScreenshotOfWindow(id, mainExecutor, callback) }
+        }
+        val (screenW, screenH) = fullScreenSize()
+        val usable = windowShot?.takeIf { it.hardwareBuffer.width == screenW && it.hardwareBuffer.height == screenH }
+        if (usable == null) windowShot?.hardwareBuffer?.close()
+
+        val hadOverlay = usable == null && overlayView != null
+        val hidden = overlayView
         if (hadOverlay) {
-            mainHandler.post { overlayView?.visibility = View.INVISIBLE }
+            mainHandler.post { hidden?.visibility = View.INVISIBLE }
             delay(45L)
         }
 
         return try {
-            val screenshotResult = withTimeoutOrNull(2500L) {
-                suspendCancellableCoroutine<ScreenshotResult?> { cont ->
-                    try {
-                        takeScreenshot(
-                            Display.DEFAULT_DISPLAY,
-                            mainExecutor,
-                            object : TakeScreenshotCallback {
-                                override fun onSuccess(screenshot: ScreenshotResult) {
-                                    if (cont.isActive) cont.resume(screenshot)
-                                    else screenshot.hardwareBuffer.close()
-                                }
-
-                                override fun onFailure(errorCode: Int) {
-                                    if (cont.isActive) cont.resume(null)
-                                }
-                            }
-                        )
-                    } catch (_: Exception) {
-                        if (cont.isActive) cont.resume(null)
-                    }
-                }
-            } ?: return null
+            val screenshotResult = usable
+                ?: requestScreenshot { callback -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, callback) }
+                ?: return null
+            if (hadOverlay) mainHandler.post { hidden?.visibility = View.VISIBLE }
 
             withContext(Dispatchers.Default) {
                 val hwBuffer = screenshotResult.hardwareBuffer
@@ -1223,7 +1374,13 @@ class FreakyAccessibilityService : AccessibilityService() {
                     val baos = ByteArrayOutputStream()
                     scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
                     val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                    CapturedScreenImage(b64, origW, origH)
+                    val tiny = Bitmap.createScaledBitmap(scaledBitmap, 16, 16, true)
+                    val look = IntArray(256) { i ->
+                        val c = tiny.getPixel(i % 16, i / 16)
+                        (Color.red(c) + Color.green(c) + Color.blue(c)) / 3
+                    }
+                    if (tiny !== scaledBitmap) tiny.recycle()
+                    CapturedScreenImage(b64, origW, origH, look)
                 } finally {
                     scaledBitmap.recycle()
                 }
@@ -1232,9 +1389,62 @@ class FreakyAccessibilityService : AccessibilityService() {
             null
         } finally {
             if (hadOverlay) {
-                mainHandler.post { overlayView?.visibility = View.VISIBLE }
+                mainHandler.post { hidden?.visibility = View.VISIBLE }
             }
         }
+    }
+
+    /** The app window in front, when it fills the display (a dialog or split screen does not). */
+    private fun topFullScreenWindowId(): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        return try {
+            val (w, h) = fullScreenSize()
+            windows.orEmpty()
+                .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                .maxByOrNull { it.layer }
+                ?.takeIf { win ->
+                    val b = Rect().also { win.getBoundsInScreen(it) }
+                    b.left <= 0 && b.top <= 0 && b.right >= w && b.bottom >= h
+                }?.id
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun requestScreenshot(take: (TakeScreenshotCallback) -> Unit): ScreenshotResult? =
+        withTimeoutOrNull(2500L) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    take(object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            if (cont.isActive) cont.resume(screenshot) else screenshot.hardwareBuffer.close()
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    })
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+
+    /**
+     * Waits until the screen differs from [before] and has stopped moving, or [maxMs] passed.
+     * Returns true when it changed. Quicker than fixed pauses, and safer on slow screens.
+     */
+    suspend fun awaitChange(before: Int, maxMs: Long): Boolean {
+        val start = android.os.SystemClock.uptimeMillis()
+        var last = before
+        while (android.os.SystemClock.uptimeMillis() - start < maxMs) {
+            delay(110L)
+            val now = captureScreenState().signature
+            if (now != before && now == last) return true
+            last = now
+        }
+        return last != before
     }
 
     private fun dispatchTap(x: Float, y: Float): Boolean {

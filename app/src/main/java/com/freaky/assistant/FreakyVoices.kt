@@ -12,7 +12,7 @@ import java.util.Locale
  */
 object FreakyVoices {
 
-    data class Option(val voice: Voice, val label: String, val tamil: Boolean)
+    data class Option(val voice: Voice, val region: String, val label: String, val detail: String, val tamil: Boolean, val offline: Voice? = null)
 
     private const val PREFS = "freaky_app_preferences"
     private const val KEY_EN = "voice_english"
@@ -43,23 +43,48 @@ object FreakyVoices {
         }
         val english = all.filter {
             isInstalled(it) && it.locale.language == "en" && it.locale.country in setOf("GB", "IN", "US", "AU")
-        }.sortedBy { rank(it, preferredEnglish) }.take(8)
+        }.sortedBy { rank(it, preferredEnglish) }
         val tamil = all.filter { isInstalled(it) && it.locale.language == "ta" }
-            .sortedBy { rank(it, preferredTamil) }.take(4)
-        return english.mapIndexed { i, v -> Option(v, labelFor(v, i), false) } +
-            tamil.mapIndexed { i, v -> Option(v, labelFor(v, i), true) }
+            .sortedBy { rank(it, preferredTamil) }
+        return label(english, false) + label(tamil, true)
     }
 
-    private fun labelFor(v: Voice, index: Int): String {
-        val region = when (v.locale.country) {
-            "GB" -> "British"
-            "IN" -> if (v.locale.language == "ta") "Tamil" else "Indian"
-            "US" -> "American"
-            "AU" -> "Australian"
-            else -> v.locale.displayCountry
+    /** One row per speaker: the HD online version, which falls back to the offline one by itself. */
+    private fun label(voices: List<Voice>, tamil: Boolean): List<Option> {
+        // "en-GB-language" just repeats one of the named voices.
+        val named = voices.filterNot { it.name.endsWith("-language") }.ifEmpty { voices }
+        return named.groupBy { regionFor(it) }.flatMap { (region, list) ->
+            list.groupBy { speakerId(it.name) }.values.mapIndexed { i, versions ->
+                val online = versions.firstOrNull { it.isNetworkConnectionRequired }
+                val offline = versions.firstOrNull { !it.isNetworkConnectionRequired }
+                Option(
+                    online ?: versions.first(), region, "Voice ${i + 1}",
+                    when {
+                        online != null && offline != null -> "HD, also works offline"
+                        online != null -> "HD, needs internet"
+                        else -> "Works offline"
+                    },
+                    tamil, offline
+                )
+            }
         }
-        val online = if (v.isNetworkConnectionRequired) " · HD online" else ""
-        return "$region voice ${index + 1}$online"
+    }
+
+    private fun online(context: Context): Boolean = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    } catch (_: Exception) {
+        true
+    }
+
+    internal fun speakerId(name: String): String = name.removeSuffix("-network").removeSuffix("-local")
+
+    private fun regionFor(v: Voice): String = when (v.locale.country) {
+        "GB" -> "British"
+        "IN" -> if (v.locale.language == "ta") "Tamil" else "Indian"
+        "US" -> "American"
+        "AU" -> "Australian"
+        else -> v.locale.displayCountry
     }
 
     fun tamilAvailable(tts: TextToSpeech): Boolean =
@@ -70,7 +95,8 @@ object FreakyVoices {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString(if (tamil) KEY_TA else KEY_EN, null)
         val opts = options(tts).filter { it.tamil == tamil }
-        return opts.firstOrNull { it.voice.name == saved }?.voice ?: opts.firstOrNull()?.voice
+        val pick = opts.firstOrNull { saved != null && speakerId(it.voice.name) == speakerId(saved) } ?: opts.firstOrNull()
+        return if (pick?.offline != null && !online(context)) pick.offline else pick?.voice
     }
 
     fun save(context: Context, voice: Voice, tamil: Boolean) {

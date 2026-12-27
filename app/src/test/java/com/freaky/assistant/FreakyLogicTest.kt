@@ -244,6 +244,167 @@ class FreakyLogicTest {
     }
 
     @Test
+    fun phoneFacts_areReadFromThePhone() {
+        fun target(text: String) = FreakyCommandHandler.detectCommand(text)
+            .takeIf { it.type == FreakyCommandType.DEVICE_INFO }?.target
+        assertEquals("battery", target("what is my battery level"))
+        assertEquals("battery", target("how much battery is left?"))
+        assertEquals("battery", target("battery evlo iruku"))
+        assertEquals("storage", target("how much storage is left on my phone"))
+        assertEquals("android", target("what is my android version"))
+        assertEquals("model", target("what phone is this"))
+        assertEquals("alarm", target("what is my next alarm"))
+        // Not questions about the phone's current state.
+        assertEquals(null, target("turn on battery saver"))
+        assertEquals(null, target("how does a battery work"))
+        assertEquals(null, target("what is the latest android version"))
+    }
+
+    @Test
+    fun questions_neverSwitchAnything() {
+        val state = FreakyCommandHandler.detectCommand("is bluetooth on or off")
+        assertEquals(FreakyCommandType.DEVICE_INFO, state.type)
+        assertEquals("state:bluetooth", state.target)
+        val switching = setOf(
+            FreakyCommandType.DEVICE_TOGGLE, FreakyCommandType.FLASHLIGHT, FreakyCommandType.DND,
+            FreakyCommandType.VOLUME, FreakyCommandType.BRIGHTNESS, FreakyCommandType.RINGER_MODE
+        )
+        listOf(
+            "is wifi on", "why is my wifi off", "is the flashlight on", "is do not disturb on or not",
+            "what is the volume at 50 percent", "how do i turn on nfc", "location on or off", "is brightness set to max"
+        ).forEach { assertEquals(it, false, FreakyCommandHandler.detectCommand(it).type in switching) }
+        // Orders still work, politely or not.
+        assertEquals(FreakyCommandType.DEVICE_TOGGLE, FreakyCommandHandler.detectCommand("can you turn off bluetooth").type)
+        assertEquals(FreakyCommandType.DEVICE_TOGGLE, FreakyCommandHandler.detectCommand("bluetooth on pannu").type)
+        assertEquals(FreakyCommandType.FLASHLIGHT, FreakyCommandHandler.detectCommand("torch on pannu").type)
+    }
+
+    @Test
+    fun savedRoutes_areNotReplayedForTheOppositeRequest() {
+        val on = SavedRoute("open smart remote select bedroom blue star ac and turn it on", listOf(RouteStep("click", "Power")), 1)
+        assertEquals(false, FreakyRouteStore.canReplay("open smart remote select bedroom blue star ac and turn it off", on))
+        assertEquals(true, FreakyRouteStore.canReplay("please open smart remote, select bedroom blue star ac, turn it on", on))
+        val vlc = SavedRoute("open play store and search for vlc media player", listOf(RouteStep("type", "vlc media player")), 1)
+        assertEquals(false, FreakyRouteStore.canReplay("open play store and search for mx media player", vlc))
+        assertEquals(true, FreakyRouteStore.canReplay("search for vlc media player in play store", vlc))
+    }
+
+    @Test
+    fun youtubeSearch_doesNotSwallowASecondStep() {
+        assertEquals(FreakyCommandType.UNKNOWN, FreakyCommandHandler.detectCommand("open youtube and search for ar rahman songs then open the first video").type)
+        assertEquals(FreakyCommandType.UNKNOWN, FreakyCommandHandler.detectCommand("open youtube and search lofi and play the first one").type)
+        val simple = FreakyCommandHandler.detectCommand("open youtube and play lofi beats")
+        assertEquals(FreakyCommandType.YOUTUBE_SEARCH, simple.type)
+        assertEquals("lofi beats", simple.message)
+    }
+
+    private fun chat(vararg texts: String) =
+        texts.mapIndexed { i, t -> FreakyChatMessage(id = i + 1L, isUser = i % 2 == 0, text = t) }
+
+    private fun withStore(block: (java.io.File, FreakyConversationStore) -> Unit) {
+        val dir = java.nio.file.Files.createTempDirectory("freaky").toFile()
+        try { block(dir, FreakyConversationStore(dir)) } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun chats_surviveADamagedFile() = withStore { dir, store ->
+        store.save(1L, chat("one", "ok"))
+        store.save(2L, chat("two", "ok"))
+        store.save(3L, chat("three", "ok"))
+        java.io.File(dir, "conversations.json").writeText("[{\"id\":1,\"mess") // cut off halfway
+        store.save(4L, chat("four", "ok"))
+        assertEquals(setOf(1L, 2L, 4L), store.listConversations().map { it.id }.toSet())
+        // The damaged file is kept, never overwritten.
+        assertTrue(dir.listFiles()!!.any { it.name.startsWith("conversations.broken-") })
+    }
+
+    @Test
+    fun chats_deletedOnesAreReallyGone() = withStore { dir, store ->
+        store.save(1L, chat("secret", "ok"))
+        store.save(2L, chat("two", "ok"))
+        store.delete(1L)
+        assertEquals(listOf(2L), store.listConversations().map { it.id })
+        assertFalse(dir.listFiles()!!.any { it.isFile && it.readText().contains("secret") })
+    }
+
+    @Test
+    fun chats_savedFromTwoPlacesAtOnce() = withStore { dir, store ->
+        val other = FreakyConversationStore(dir)
+        val threads = (1..20).map { n ->
+            Thread { (if (n % 2 == 0) store else other).save(n.toLong(), chat("chat $n", "ok")) }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(20, store.listConversations().size)
+    }
+
+    @Test
+    fun webPages_giveTheSentenceWithTheAnswer() {
+        val html = "<head><title>x</title></head><script>var gold=1</script><p>Welcome to our site today.</p>" +
+            "<p>Gold price in Chennai is Rs 7,150 per gram.</p><div>Contact us for adverts</div>"
+        assertEquals("Gold price in Chennai is Rs 7,150 per gram.", FreakyGeminiClient.bestSentences(html, "gold price in chennai today"))
+        assertEquals(
+            "https://example.com/a?b=1",
+            FreakyGeminiClient.resultUrl(""" rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&amp;rut=9" """)
+        )
+        assertEquals(null, FreakyGeminiClient.resultUrl(""" href="http://plain.example" """))
+    }
+
+    @Test
+    fun settings_questionsAreAnsweredNotSearched() {
+        fun goal(t: String) = FreakyCommandHandler.detectCommand(t).message
+        assertTrue(goal("open settings and find how much ram my phone has").contains("tell it to the user"))
+        assertTrue(goal("open settings and find the bluetooth name of my phone").contains("tell it to the user"))
+        assertTrue(goal("open settings and search private dns").contains("type 'private dns'"))
+    }
+
+    @Test
+    fun sendButtons_areAlwaysRecognised() {
+        fun send(label: String, id: String = "") = FreakyAutomationAgent.isSendButton(label, id)
+        assertTrue(send("Send"))
+        assertTrue(send("Send SMS"))
+        assertTrue(send("", "com.whatsapp:id/send"))
+        assertTrue(send("", "com.app:id/btn_send"))
+        assertTrue(send("", "com.app:id/composer_send_button"))
+        assertFalse(send("Voice message", "com.whatsapp:id/voice_note_btn"))
+        assertFalse(send("Sender info"))
+        assertFalse(send("Resend code later", "com.app:id/sender_name"))
+    }
+
+    @Test
+    fun weather_findsThePlace() {
+        assertEquals("chennai", FreakyGeminiClient.weatherCity("weather in chennai today"))
+        assertEquals("new york", FreakyGeminiClient.weatherCity("will it rain tomorrow in New York?"))
+        assertEquals("ooty", FreakyGeminiClient.weatherCity("ooty weather"))
+        assertEquals(null, FreakyGeminiClient.weatherCity("what is the weather"))
+        assertEquals(null, FreakyGeminiClient.weatherCity("who is the cm of tamilnadu"))
+    }
+
+    @Test
+    fun ownChat_isNotAGroupCalledYou() {
+        assertEquals(false, FreakyAutomationAgent.isOwnChatTitle("You"))
+        assertEquals(true, FreakyAutomationAgent.isOwnChatTitle("Asha (You)"))
+        assertEquals(true, FreakyAutomationAgent.wantsOwnChat("send hi to my own whatsapp chat"))
+        assertEquals(false, FreakyAutomationAgent.wantsOwnChat("send hi to Asha"))
+    }
+
+    @Test
+    fun notSending_isNotASendTask() {
+        assertEquals(false, FreakyAutomationAgent.needsSend("Open my chat. Do not type or send anything."))
+        assertEquals(true, FreakyAutomationAgent.needsSend("Open WhatsApp and send hi to my own chat"))
+    }
+
+    @Test
+    fun memory_forgetsAndDoesNotMistakeMoodsForNames() {
+        val forget = FreakyCommandHandler.detectCommand("forget my favourite colour")
+        assertEquals(FreakyCommandType.MEMORY_FORGET, forget.type)
+        assertEquals("favourite colour", forget.target)
+        assertEquals(FreakyCommandType.UNKNOWN, FreakyCommandHandler.detectCommand("i am tired").type)
+        assertEquals(FreakyCommandType.UNKNOWN, FreakyCommandHandler.detectCommand("i am going home").type)
+        assertEquals(FreakyCommandType.MEMORY_SAVE, FreakyCommandHandler.detectCommand("i am Robinson").type)
+    }
+
+    @Test
     fun factLookups_routeToGroundedSearchNotModelMemory() {
         // The stale-answer case: this must not be answered from training data.
         val cm = FreakyCommandHandler.detectCommand("who is cm of tamilnadu")

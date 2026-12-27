@@ -57,10 +57,32 @@ object FreakyRouteStore {
         return (ta intersect tb).size.toDouble() / (ta union tb).size
     }
 
+    private val opposites = listOf(
+        "on" to "off", "enable" to "disable", "up" to "down", "increase" to "decrease", "next" to "previous",
+        "start" to "stop", "add" to "remove", "follow" to "unfollow", "like" to "unlike", "mute" to "unmute",
+        "first" to "last", "lock" to "unlock", "show" to "hide", "play" to "pause"
+    )
+
+    /** Similar wording isn't enough: "turn off the AC" must not replay "turn on the AC". */
+    internal fun canReplay(goal: String, route: SavedRoute): Boolean {
+        fun words(text: String) = text.lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{N}]+")).toSet()
+        val now = words(goal)
+        val then = words(route.goal)
+        val opposite = opposites.any { (a, b) ->
+            (a in now && a !in then && b in then && b !in now) || (b in now && b !in then && a in then && a !in now)
+        }
+        if (opposite) return false
+        // Anything typed must be something this request asks for, and numbers must match.
+        val typed = route.steps.filter { it.action == "type" }.flatMap { words(it.value) }.filter { it.isNotBlank() }
+        if (typed.any { it in then && it !in now }) return false
+        fun numbers(w: Set<String>) = w.filter { it.any(Char::isDigit) }.toSet()
+        return numbers(now) == numbers(then)
+    }
+
     fun find(context: Context, goal: String): SavedRoute? =
         readAll(context)
             .map { it to similarity(goal, it.goal) }
-            .filter { it.second >= MATCH_THRESHOLD }
+            .filter { it.second >= MATCH_THRESHOLD && canReplay(goal, it.first) }
             .maxByOrNull { it.second }
             ?.first
 

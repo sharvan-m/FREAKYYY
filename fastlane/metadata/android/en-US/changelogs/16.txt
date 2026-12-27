@@ -1,0 +1,10 @@
+Small island the size of the phone's own, with live time and a tick at the end
+Voices have their own page, and pages move smoothly
+Settings questions are answered instead of only searched
+Live weather
+Freaky asks before every send, even for text already waiting in the box
+Other apps can no longer give Freaky commands
+Stop works while Freaky is asking a question
+Tasks are faster: a slow AI model no longer holds them up
+Your own WhatsApp chat opens without your number
+Chats survive a dam

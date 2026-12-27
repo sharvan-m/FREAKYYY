@@ -32,8 +32,8 @@ android {
         applicationId = "com.freaky.assistant"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "2.12"
+        versionCode = 16
+        versionName = "2.14"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")

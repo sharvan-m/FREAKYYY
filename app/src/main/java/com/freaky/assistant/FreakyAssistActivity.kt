@@ -116,7 +116,7 @@ class FreakyAssistActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        consumeWakeIntent(intent)
+        if (savedInstanceState == null) consumeWakeIntent(intent)
         setContent {
             FreakyTheme {
                 FreakyAssistOverlay(
@@ -163,7 +163,8 @@ class FreakyAssistActivity : ComponentActivity() {
 
     private fun consumeWakeIntent(intent: Intent?) {
         intent ?: return
-        val cmd = intent.getStringExtra(MainActivity.EXTRA_WAKE_COMMAND)?.trim()
+        // Other apps can open this screen too, so the command never travels in the intent.
+        val cmd = FreakyWakeWordService.takeCommand()
         val assist = intent.action == Intent.ACTION_ASSIST ||
             intent.action == Intent.ACTION_VOICE_COMMAND ||
             intent.action == MainActivity.ACTION_ASSIST_WAKE ||

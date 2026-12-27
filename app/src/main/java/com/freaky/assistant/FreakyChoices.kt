@@ -22,7 +22,11 @@ data class FreakyChoice(
     val style: FreakyChoiceStyle = FreakyChoiceStyle.NEUTRAL,
     /** Extra words that also select this choice by voice (e.g. a contact's surname). */
     val voiceAliases: List<String> = emptyList()
-)
+) {
+    /** True for the "No" / "Don't send" option. */
+    val isNo: Boolean
+        get() = action is FreakyChoiceAction.Cancel || (action as? FreakyChoiceAction.Resolve)?.value == false
+}
 
 /**
  * A question Freaky has asked and is waiting on. Answerable by tapping a button or by voice:
@@ -33,6 +37,12 @@ data class FreakyPendingChoice(
     val choices: List<FreakyChoice>,
     val isConfirmation: Boolean
 ) {
+    /** The running task is paused on this answer, so it must never be dropped without one. */
+    val holdsTask: Boolean get() = choices.any { it.action is FreakyChoiceAction.Resolve }
+
+    /** Declines a mid-task question so the paused task can finish. */
+    fun decline() = choices.forEach { (it.action as? FreakyChoiceAction.Resolve)?.answer?.complete(false) }
+
     companion object {
         fun confirm(question: String, command: FreakyCommand, yesLabel: String = "Yes", danger: Boolean = false) =
             FreakyPendingChoice(
@@ -106,21 +116,31 @@ object FreakySafety {
 /** Maps a spoken (or typed) answer onto one of the pending choices. */
 object FreakyChoiceResolver {
 
+    /** Clear agreement; counts at the start or end of a longer answer ("yes, send it to him"). */
     private val yesWords = setOf(
-        "yes", "yeah", "yep", "yup", "ya", "yah", "sure", "ok", "okay", "correct", "right", "confirm",
-        "do it", "go ahead", "go on", "proceed", "please do", "of course", "definitely", "affirmative",
-        "send", "send it", "call", "call him", "call her", "open", "open it", "turn on",
-        "go", "continue", "carry on", "do that", "s", "yea", "yess", "yes yes", "alright", "fine", "please",
+        "yes", "yeah", "yep", "yup", "ya", "yah", "yea", "yess", "sure", "ok", "okay", "correct", "confirm",
+        "do it", "go ahead", "proceed", "please do", "of course", "definitely", "affirmative", "alright",
         // Tanglish / Hindi
-        "haan", "ha", "aama", "aamam", "seri", "sari", "podu", "pannu", "ok pannu", "anuppu", "send pannu",
-        "ஆமா", "ஆம்", "சரி", "அனுப்பு", "பண்ணு"
+        "haan", "ha", "aama", "aamam", "seri", "sari", "ok pannu",
+        "ஆமா", "ஆம்", "சரி"
+    )
+    /**
+     * Words that agree only when they are the whole answer. "send" means yes, but
+     * "send hi to Ravi" or "open YouTube" is a new request, not permission.
+     */
+    private val yesWhenAlone = setOf(
+        "send", "send it", "send that", "send now", "call", "call him", "call her", "open", "open it", "turn on",
+        "turn it on", "go", "go on", "continue", "carry on", "do that", "s", "right", "fine", "please",
+        "podu", "pannu", "anuppu", "send pannu", "delete", "delete it",
+        "அனுப்பு", "பண்ணு"
     )
     private val noWords = setOf(
-        "no", "nope", "nah", "cancel", "stop", "don't", "dont", "do not", "never mind", "nevermind",
+        "no", "nope", "nah", "cancel", "stop", "don't", "dont", "do not", "not", "never", "never mind", "nevermind",
         "not now", "leave it", "skip", "abort", "wait",
         "illa", "venda", "vendam", "vena", "nahi", "mat", "anuppa venda",
         "இல்ல", "இல்லை", "வேண்டாம்", "வேணாம்"
     )
+    private val softYes = setOf("ok", "okay", "alright", "sure")
     // "second" is unambiguous; a bare "one"/"2" only counts as the whole answer or after "number".
     private val ordinalWords = listOf(
         listOf("first", "1st", "top"),
@@ -148,14 +168,26 @@ object FreakyChoiceResolver {
     fun resolve(answer: String, pending: FreakyPendingChoice): FreakyChoice? {
         val raw = answer.lowercase(Locale.ROOT).replace(Regex("""[.!?,]+"""), " ").replace(Regex("""\s+"""), " ").trim()
         if (raw.isBlank()) return null
-        val cancel = pending.choices.firstOrNull { it.action is FreakyChoiceAction.Cancel }
+        val cancel = pending.choices.firstOrNull { it.isNo }
 
-        if (noWords.any { raw == it || raw.startsWith("$it ") }) return cancel
+        if (noWords.any { raw == it || raw.startsWith("$it ") } && !raw.startsWith("no problem")) return cancel
 
         if (pending.isConfirmation) {
-            if (yesWords.any { raw == it || raw.startsWith("$it ") || raw.endsWith(" $it") }) {
-                return pending.choices.firstOrNull { it.action !is FreakyChoiceAction.Cancel }
+            // A "no" anywhere wins: "I don't want to send it" must never count as "send it".
+            val padded = " ${raw.replace('\u2019', '\'').replace("no problem", " ")} "
+            if (noWords.any { padded.contains(" $it ") }) return cancel
+            val soft = softYes.firstOrNull { raw.startsWith("$it ") }
+            if (soft != null) {
+                // "ok open YouTube" moves on to something else; it doesn't approve the question.
+                val rest = raw.removePrefix(soft).trim()
+                if (rest !in yesWhenAlone && FreakyCommandHandler.detectCommand(rest).type != FreakyCommandType.UNKNOWN) return null
             }
+            if (raw in yesWhenAlone || raw.removeSuffix(" please").removePrefix("please ") in yesWhenAlone ||
+                yesWords.any { raw == it || raw.startsWith("$it ") || raw.endsWith(" $it") }
+            ) {
+                return pending.choices.firstOrNull { !it.isNo }
+            }
+            return null
         }
 
         val options = pending.choices.filter { it.action !is FreakyChoiceAction.Cancel }
@@ -180,7 +212,7 @@ object FreakyChoiceResolver {
         if (best != null && score > 0) return best
 
         // A lone "yes" while choosing between several people means the first suggestion.
-        if (!pending.isConfirmation && options.size == 1 && yesWords.contains(raw)) return options.first()
+        if (options.size == 1 && yesWords.contains(raw)) return options.first()
         return null
     }
 

@@ -190,4 +190,34 @@ class FreakyChoiceTest {
         assertEquals(120, c.durationSeconds)
         assertEquals(30, FreakyCommandHandler.detectCommand("set screen timeout to 30 seconds").durationSeconds)
     }
+
+    private fun sendQuestion() = FreakyPendingChoice(
+        question = "Should I send it?",
+        isConfirmation = true,
+        choices = kotlinx.coroutines.CompletableDeferred<Boolean>().let { a ->
+            listOf(
+                FreakyChoice("Send", action = FreakyChoiceAction.Resolve(a, true)),
+                FreakyChoice("Don't send", action = FreakyChoiceAction.Resolve(a, false))
+            )
+        }
+    )
+
+    @Test
+    fun midTaskSendQuestion_understandsNo() {
+        for (no in listOf("no", "don't send", "Don't send it", "no don't", "I don't want to send it", "please do not send it", "venda", "cancel", "stop")) {
+            assertEquals(no, "Don't send", FreakyChoiceResolver.resolve(no, sendQuestion())?.label)
+        }
+        for (yes in listOf("yes", "send", "send it", "yes send it now", "okay send it", "please send", "yeah go ahead and send that", "aama anuppu")) {
+            assertEquals(yes, "Send", FreakyChoiceResolver.resolve(yes, sendQuestion())?.label)
+        }
+        assertTrue(sendQuestion().holdsTask)
+        assertTrue(!confirm.holdsTask)
+    }
+
+    @Test
+    fun newRequest_isNotPermission() {
+        for (other in listOf("send hi to Ravi", "open youtube", "ok open youtube", "call Arun", "please open instagram")) {
+            assertNull(other, FreakyChoiceResolver.resolve(other, confirm))
+        }
+    }
 }
