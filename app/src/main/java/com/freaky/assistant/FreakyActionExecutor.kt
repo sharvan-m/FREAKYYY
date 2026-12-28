@@ -24,13 +24,16 @@ object FreakyActionExecutor {
         backupApiKey: String = "",
         onProgress: (String) -> Unit = {},
         /** Asked mid-task right before sending a message; false = don't send. */
-        confirm: suspend (String) -> Boolean = { true }
+        confirm: suspend (String) -> Boolean = { true },
+        /** Lets Android ask for the approximate location; false = not allowed. */
+        askLocation: suspend () -> Boolean = { false }
     ): FreakyExecutionOutcome {
         // Device and OEM APIs throw (SecurityException on a missing permission, vendor
         // RemoteExceptions); without this the whole app dies mid-conversation.
+        FreakySwitches.refusal(context, command)?.let { return FreakyExecutionOutcome.Completed(it) }
         FreakySafety.confirmationFor(command)?.let { return FreakyExecutionOutcome.NeedsChoice(it) }
         return try {
-            dispatch(context, command, appManager, appMatcher, apiKey, backupApiKey, onProgress, confirm)
+            dispatch(context, command, appManager, appMatcher, apiKey, backupApiKey, onProgress, confirm, askLocation)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: SecurityException) {
@@ -48,7 +51,8 @@ object FreakyActionExecutor {
         apiKey: String,
         backupApiKey: String,
         onProgress: (String) -> Unit,
-        confirm: suspend (String) -> Boolean
+        confirm: suspend (String) -> Boolean,
+        askLocation: suspend () -> Boolean
     ): FreakyExecutionOutcome {
         return when (command.type) {
             FreakyCommandType.OPEN_APP -> executeOpenApp(command, appManager, appMatcher)
@@ -156,7 +160,11 @@ object FreakyActionExecutor {
                 command.reply
             )
             FreakyCommandType.WEB_ANSWER -> finish(
-                FreakyGeminiClient.searchAndAnswerInBackground(command.target, apiKey, backupApiKey),
+                if (FreakySystemActions.checkNetworkQuality(context) == NetworkQuality.OFFLINE) {
+                    SystemActionOutcome(false, "There's no internet right now, so I can't look that up. Calls, alarms and opening apps still work.")
+                } else if (FreakyWeather.isHere(command.target)) {
+                    FreakyWeather.answerHere(context, command.target, askLocation)
+                } else FreakyGeminiClient.searchAndAnswerInBackground(command.target, apiKey, backupApiKey),
                 preferOutcomeMessage = true
             )
             FreakyCommandType.SAVE_CONTACT -> FreakyExecutionOutcome.Completed(

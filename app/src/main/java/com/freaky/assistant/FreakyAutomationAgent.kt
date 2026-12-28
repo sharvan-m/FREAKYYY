@@ -1,9 +1,11 @@
 package com.freaky.assistant
 
+import android.graphics.Rect
 import android.content.Context
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 
 /**
@@ -14,10 +16,25 @@ object FreakyAutomationAgent {
 
     private const val MAX_STEPS = 25
     private const val NOT_SENT = "Okay, I didn't send it."
+    private const val UNCONFIRMED = "I think that's done, but I couldn't confirm it. Please check the screen."
     private const val NOT_PERFORMED =
         "YOUR LAST %s WAS NOT PERFORMED because you also said the goal is met. If this screen already shows the " +
             "goal's end state, return \"done\" with only the end result. If that action is still needed, return it " +
             "again with goalMet=false and name it under LEFT."
+    private val STUCK_NOTES = listOf("NO EFFECT", "NOTE:", "BLOCKED", "END OF LIST", "NOT VERIFIED", "Failed", "There is no app")
+
+    /** Words on buttons that must never be pressed as part of a quick run of taps. */
+    private val RISKY = Regex(
+        """send|post|share|publish|submit|call|dial|pay|buy|order|purchase|transfer|confirm|delete|remove|erase|reset|uninstall|install|format|sign out|log ?out|block|accept|agree|allow""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun isPlainButton(label: String) = label.isNotBlank() && !RISKY.containsMatchIn(label) && !dangerIn(label, "") && !isSendButton(label, "")
+
+    const val CONTROL_LOST =
+        "Your phone's security app switched Device control off, so I had to stop. Turn it on again in Settings, Accessibility, Freaky."
+    const val CONTROL_OFF = "Device control is off, so I can't tap in apps. Tap \"Turn on\" in Freaky to switch it on."
+    private const val NOT_CONFIRMED = "I couldn't confirm the answer on the screen, so I won't guess it."
     const val OWN_CHAT_OPENED = "Opened your own chat in WhatsApp."
     const val OWN_CHAT_NOT_FOUND =
         "I can't find your own WhatsApp chat; say \"my number is…\" and I'll open it directly."
@@ -59,14 +76,9 @@ object FreakyAutomationAgent {
         onProgress: (String) -> Unit,
         confirmSend: suspend (String) -> Boolean
     ): SystemActionOutcome {
-        val service = FreakyAccessibilityService.instance
-        if (service == null) {
-            FreakySystemActions.openAccessibilitySettings(context)
-            return SystemActionOutcome(
-                false,
-                "Enable Freaky Device Control in Accessibility Settings so I can automate tasks across apps."
-            )
-        }
+        FreakyGuard.refusedByGoal(goal)?.let { return SystemActionOutcome(false, FreakyGuard.message(it)) }
+        var service: FreakyAccessibilityService = FreakyAccessibilityService.awaitReturn(context)
+            ?: return SystemActionOutcome(false, CONTROL_OFF)
         if (apiKey.isBlank() && backupApiKey.isBlank()) {
             return SystemActionOutcome(
                 false,
@@ -96,7 +108,12 @@ object FreakyAutomationAgent {
         var wrongChatBlocks = 0
         var wrongChats = 0
         var inWrongChat = false
-        var numberRechecked = false
+        var numberRechecks = 0
+        /** What an independent look at the screen last read, for screens without readable text. */
+        var lastRead = ""
+        var shotsRead = 0
+        /** True once a calculator's own display showed the sum that was entered, with its result. */
+        var sumShown = false
         val deviceFacts = "This phone: ${FreakySystemActions.phoneName()}, Android ${android.os.Build.VERSION.RELEASE}."
         var lastScreenSig = 0
         var lastShot: CapturedScreenImage? = null
@@ -106,10 +123,14 @@ object FreakyAutomationAgent {
         var unchangedSteps = 0
         // Route memory: what worked this time, by meaning (not coordinates).
         val route = mutableListOf<RouteStep>()
+        val taskStarted = android.os.SystemClock.elapsedRealtime()
+        val hints = FreakyRouteStore.hints(context, goal)
+        if (BuildConfig.DEBUG && hints.isNotEmpty()) android.util.Log.d("FreakyAgent", "hints from earlier tasks: ${hints.size}")
         var routeReplayable = !goalNeedsSend
         // Small trace of the last task (files/last_task.txt) for diagnosing what the agent did.
         val trace = StringBuilder("goal: $goal\n")
         fun note(line: String) {
+            if (!BuildConfig.DEBUG) return // it can hold message text, so only test builds keep it
             trace.append(line).append('\n')
             try {
                 java.io.File(context.filesDir, "last_task.txt").writeText(trace.toString())
@@ -118,7 +139,7 @@ object FreakyAutomationAgent {
         }
         fun saveRouteIfUseful() {
             if (routeReplayable && route.isNotEmpty() && sentTexts.isEmpty()) {
-                FreakyRouteStore.save(context, goal, route.toList())
+                FreakyRouteStore.save(context, goal, route.toList(), android.os.SystemClock.elapsedRealtime() - taskStarted)
                 note("route saved: " + route.joinToString(" > ") { "${it.action}(${it.value})" })
             } else {
                 note("route NOT saved: replayable=$routeReplayable steps=${route.size} sent=${sentTexts.size}")
@@ -126,7 +147,7 @@ object FreakyAutomationAgent {
         }
 
         fun publishProgress(stepTag: String, detail: String) {
-            android.util.Log.d("FreakyAgent", "$stepTag: $detail")
+            if (BuildConfig.DEBUG) android.util.Log.d("FreakyAgent", "$stepTag: $detail")
             onProgress("$stepTag: $detail")
             service.showStatusOverlay(stepTag, detail, stopCallback)
         }
@@ -156,6 +177,7 @@ object FreakyAutomationAgent {
 
             // Replay a route that worked before, checking each step against the screen.
             val saved = if (routeReplayable) FreakyRouteStore.find(context, goal) else null
+            if (FreakyAccessibilityService.instance == null) FreakyPayments.openedMessage(context)?.let { return SystemActionOutcome(true, it) }
             if (saved != null) {
                 route.clear()
                 var replayed = 0
@@ -163,7 +185,9 @@ object FreakyAutomationAgent {
                 for (step in saved.steps) {
                     if (!currentCoroutineContext().isActive) return SystemActionOutcome(false, "Automation stopped.")
                     publishProgress("Step ${replayed + 1}", step.describe())
-                    val before = service.captureScreenState().signature
+                    val here = service.captureScreenState()
+                    leaveIfOffLimits(context, service, here, step.value)?.let { return it }
+                    val before = here.signature
                     val ok = when (step.action) {
                         "launch_app" -> appMatcher.match(step.value).apps.firstOrNull()?.let { appManager.launchApp(it, fresh = isSettings(it)) } == true
                         "open_settings" -> {
@@ -171,6 +195,14 @@ object FreakyAutomationAgent {
                             true
                         }
                         // A saved route never sends; from here the normal steps take over, which ask first.
+                        "press_keys" -> {
+                            val pressed = pressKeys(service, step.value.split(' '), apiKey, ::note)
+                            if (pressed.result != null && pressed.expression != null && FreakyKeys.isOnlySum(goal, pressed.expression)) {
+                                FreakyRouteStore.succeeded(context, saved)
+                                return SystemActionOutcome(true, "${FreakyKeys.pretty(pressed.expression)} = ${pressed.result}.")
+                            }
+                            pressed.result != null
+                        }
                         "click" -> !isSendButton(step.value, "") && service.findAndClickLabel(listOf(step.value.lowercase()), timeoutMs = 2500L)
                         "scroll" -> service.scroll(step.value)
                         "type" -> service.setText(null, step.value)
@@ -186,8 +218,9 @@ object FreakyAutomationAgent {
                     replayed++
                     service.awaitChange(before, if (step.action == "launch_app") 1800L else 1200L)
                 }
-                android.util.Log.d("FreakyAgent", "replayed $replayed/${saved.steps.size} saved steps, failure=$failure")
+                if (BuildConfig.DEBUG) android.util.Log.d("FreakyAgent", "replayed $replayed/${saved.steps.size} saved steps, failure=$failure")
                 note("replayed $replayed/${saved.steps.size} saved steps, failure=$failure")
+                if (failure != null) FreakyRouteStore.failed(context, saved)
                 stepHistory.add(
                     if (failure == null) {
                         "Replayed a saved route (${saved.steps.size} steps). Check the current screen: if the goal is achieved, return done with the answer."
@@ -202,16 +235,28 @@ object FreakyAutomationAgent {
                     return SystemActionOutcome(false, "Automation stopped.")
                 }
 
+                // Some phones' security apps (vivo, Xiaomi, Oppo…) switch Device control off mid-task.
+                if (FreakyAccessibilityService.instance !== service) {
+                    FreakyPayments.openedMessage(context)?.let { note("stopped: payment app"); return SystemActionOutcome(true, it) }
+                    // Android may only have restarted the service; then the task simply carries on.
+                    service = FreakyAccessibilityService.awaitReturn(context) ?: run {
+                        note("stopped: Device control was switched off")
+                        return SystemActionOutcome(false, CONTROL_LOST)
+                    }
+                    note("Device control reconnected")
+                }
+
                 val stepTag = "Step $stepIndex"
                 val t0 = android.os.SystemClock.uptimeMillis()
-                val snapshot = service.captureScreenState()
+                val snapshot = service.captureScreenState(goal = goal)
                 val t1 = android.os.SystemClock.uptimeMillis()
+                leaveIfOffLimits(context, service, snapshot)?.let { note("stopped: off-limits page"); return it }
                 val screenshot = service.captureScreenshotBase64()
                 val t2 = android.os.SystemClock.uptimeMillis()
                 // Stuck detector: the screen has not changed for several steps in a row. Games and
                 // other drawn screens expose no text, so how the screen looks counts as well.
                 val screenSig = snapshot.signature
-                val same = screenSig == lastScreenSig && (screenshot == null || lastShot == null || screenshot.looksLike(lastShot))
+                val same = screenSig == lastScreenSig && (screenshot == null || lastShot == null || (screenshot.looksLike(lastShot) && screenshot.isSameAs(lastShot)))
                 unchangedSteps = if (same) unchangedSteps + 1 else 0
                 deadTaps = if (same && lastAction == "tap_xy") deadTaps + 1 else 0
                 lastScreenSig = screenSig
@@ -252,7 +297,9 @@ object FreakyAutomationAgent {
                     apiKey = apiKey,
                     backupApiKey = backupApiKey,
                     screenshotBase64 = screenshot?.base64Jpeg,
-                    learnedProcedures = "$deviceFacts\n$learnedProcedures".trim()
+                    learnedProcedures = "$deviceFacts\n$learnedProcedures\n${hints.joinToString("\n")}".trim(),
+                    // Easy steps go to the quick model; a stronger one is asked only when it is stuck.
+                    stuck = unchangedSteps >= 2 || planErrors > 0 || STUCK_NOTES.any { stepHistory.lastOrNull()?.startsWith(it) == true }
                 )
 
                 val decision = when (plan) {
@@ -269,7 +316,7 @@ object FreakyAutomationAgent {
                 }
                 planErrors = 0
 
-                android.util.Log.d("FreakyAgent", "decision ${decision.action} node=${decision.nodeIndex} xy=${decision.x},${decision.y} app=${decision.appName} met=${decision.goalMet} :: ${decision.reason}")
+                if (BuildConfig.DEBUG) android.util.Log.d("FreakyAgent", "decision ${decision.action} node=${decision.nodeIndex} xy=${decision.x},${decision.y} app=${decision.appName} met=${decision.goalMet} :: ${decision.reason}")
                 note("  screen ${t1 - t0}ms, picture ${t2 - t1}ms, thinking ${android.os.SystemClock.uptimeMillis() - t2}ms")
                 note("$stepTag ${decision.action} node=${decision.nodeIndex} xy=${decision.x},${decision.y} app=${decision.appName} dir=${decision.direction} text=${decision.text} met=${decision.goalMet} :: ${decision.reason}")
                 if (decision.reason.isNotBlank()) {
@@ -289,8 +336,7 @@ object FreakyAutomationAgent {
                             stepHistory.add(NOT_PERFORMED.format(decision.action))
                             continue
                         }
-                        saveRouteIfUseful()
-                        return SystemActionOutcome(true, "Done.")
+                        return SystemActionOutcome(true, UNCONFIRMED) // so nothing is learned from it either
                     }
                 }
                 // A send task is not finished until Freaky itself has sent the message in this run;
@@ -302,15 +348,27 @@ object FreakyAutomationAgent {
                     stepHistory.add("NOT DONE: nothing has been typed and sent in this task yet (no CONFIRMED_SENT). Type the message and tap Send.")
                     continue
                 }
+                if ((decision.goalMet || decision.action == "done") && !sumShown && FreakyKeys.isCalculation(goal)) {
+                    if (++numberRechecks > 3) return SystemActionOutcome(false, NOT_CONFIRMED)
+                    note("not done: the sum was not entered and shown in this task")
+                    stepHistory.add("NOT DONE: this task has not entered the sum itself yet; an old result on the display doesn't count. Use press_keys with the clear key first and = last.")
+                    continue
+                }
                 // An answer with a number in it must come from the screen, not from the model's memory.
-                if ((decision.goalMet || decision.action == "done") && !numberRechecked && sentTexts.isEmpty()) {
-                    val known = snapshot.summary + " " + goal + " " + deviceFacts
-                    val unseen = Regex("""\d+(?:[.,]\d+)*""").findAll(decision.reason).map { it.value }.filterNot { known.contains(it) }.toList()
-                    if (unseen.isNotEmpty()) {
-                        numberRechecked = true
-                        note("recheck: ${unseen.joinToString()} is not on the screen")
-                        stepHistory.add("NOT VERIFIED: ${unseen.joinToString()} is not visible in the current screen text. Never answer from memory: find the real value on screen, then return done.")
-                        continue
+                if ((decision.goalMet || decision.action == "done") && sentTexts.isEmpty() && !sumShown) {
+                    val known = snapshot.elements.joinToString(" ") { it.label } + " " + goal + " " + deviceFacts
+                    val numbers = Regex("""\d+(?:[.,]\d+)*""").findAll(decision.reason).map { it.value }.toList()
+                    if (numbers.any { !known.contains(it) }) {
+                        // Some screens only draw their text. Then a second look, which isn't told the goal, reads it.
+                        lastRead = screenshot?.let { FreakyGeminiClient.readScreen(it.base64Jpeg, apiKey) }.orEmpty()
+                        val seen = known + " " + lastRead + " " + lastRead.replace(",", "")
+                        val unseen = numbers.filterNot { seen.contains(it) }
+                        note("second look: '${lastRead.replace('\n', '|').take(200)}' unseen=$unseen")
+                        if (unseen.isNotEmpty()) {
+                            if (++numberRechecks > 2) return SystemActionOutcome(false, NOT_CONFIRMED)
+                            stepHistory.add("NOT VERIFIED: ${unseen.joinToString()} is not visible on the current screen. Never answer from memory: find the real value on screen, then return done.")
+                            continue
+                        }
                     }
                 }
                 // Stop the moment the goal is reached instead of wandering on.
@@ -318,6 +376,9 @@ object FreakyAutomationAgent {
                     note("goalMet with a pending ${decision.action}: asked to choose")
                     stepHistory.add(NOT_PERFORMED.format(decision.action))
                     continue
+                }
+                if (decision.goalMet && decision.action in setOf("click", "tap_xy", "type", "launch_app", "open_settings")) {
+                    return SystemActionOutcome(true, UNCONFIRMED)
                 }
                 if (decision.goalMet && decision.action != "fail") {
                     saveRouteIfUseful()
@@ -337,6 +398,7 @@ object FreakyAutomationAgent {
                     "scroll" -> "scroll|${decision.direction}"
                     "launch_app", "open_settings" -> "${decision.action}|${decision.appName}"
                     "type" -> "type|${decision.nodeIndex}|${decision.text}"
+                    "press_keys" -> "press_keys|${decision.keys}"
                     else -> "${decision.action}|${decision.nodeIndex}|${decision.x}|${decision.y}"
                 }
                 // Repeating an action is often a legit retry (slow screen). Nudge the planner to try
@@ -358,6 +420,23 @@ object FreakyAutomationAgent {
                 } else {
                     lastActionSignature = actionSig
                     repeatedActionCount = 0
+                }
+
+                if (decision.action == "click" || decision.action == "tap_xy") {
+                    // The words under the finger, or the row they sit in, tell where a tap leads.
+                    val el = snapshot.elements.firstOrNull { it.index == decision.nodeIndex }
+                    val (w, h) = service.fullScreenSize()
+                    val x = el?.bounds?.centerX() ?: (decision.x * w / 1000)
+                    val y = el?.bounds?.centerY() ?: (decision.y * h / 1000)
+                    val under = snapshot.elements.filter { it.bounds.contains(x, y) && it.bounds.height() < h / 5 }.map { it.label } + el?.label.orEmpty()
+                    val area = if (FreakyGuard.isSettingsApp(snapshot.packageName)) under.firstNotNullOfOrNull { FreakyGuard.refusedLabel(context, it) } else null
+                    if (area != null) {
+                        note("stopped: tap leads to $area")
+                        return SystemActionOutcome(false, FreakyGuard.message(area))
+                    }
+                }
+                if (decision.action == "open_settings") FreakyGuard.areaIn(decision.appName.replace('_', ' '))?.let {
+                    return SystemActionOutcome(false, FreakyGuard.message(it))
                 }
 
                 lastAction = decision.action
@@ -426,6 +505,12 @@ object FreakyAutomationAgent {
                                 return SystemActionOutcome(true, NOT_SENT)
                             }
                         }
+                        val px = element?.bounds?.centerX() ?: (decision.x * service.fullScreenSize().first / 1000)
+                        val py = element?.bounds?.centerY() ?: (decision.y * service.fullScreenSize().second / 1000)
+                        if (!sending) dangerAt(snapshot, px, py, goal)?.let {
+                            routeReplayable = false
+                            if (!confirmSend("Tap \"$it\"? You didn't ask for that.")) return SystemActionOutcome(true, "OK, I didn't tap \"$it\".")
+                        }
                         var ok = when {
                             element != null -> service.clickNode(element)
                             decision.x in 0..1000 && decision.y in 0..1000 ->
@@ -435,11 +520,16 @@ object FreakyAutomationAgent {
                         // Some rows (e.g. vivo Settings search results) ignore accessibility clicks.
                         // If nothing changed, tap the element's centre like a finger would.
                         if (element != null && !sending) {
-                            if (!service.awaitChange(screenSig, 900L)) {
+                            // A calculator's or game's display is only visible in the picture: without that
+                            // check every key was pressed twice.
+                            suspend fun changed() = service.awaitChange(screenSig, 700L) ||
+                                screenshot != null && service.captureScreenshotBase64()?.let { !it.isSameAs(screenshot) } == true
+                            if (!changed()) {
                                 ok = service.tapBounds(element.bounds)
-                                if (!service.awaitChange(screenSig, 900L)) {
+                                if (!changed()) {
                                     stepHistory.add("NO EFFECT: tapping '$label' did not change the screen. Do not tap it again - try a different element, Back, or another route.")
                                     note("click on '$label' had no effect")
+                                    FreakyRouteStore.learnDeadEnd(context, snapshot.packageName, label)
                                 }
                             }
                         }
@@ -462,6 +552,20 @@ object FreakyAutomationAgent {
                         }
                         if (element == null || looksLikeSend) service.awaitChange(screenSig, 900L)
                     }
+                    "press_keys" -> {
+                        val before = shotsRead
+                        val pressed = pressKeys(service, decision.keys, apiKey, ::note)
+                        if (pressed.display != null) { shotsRead = before + 1; lastRead = pressed.display }
+                        stepHistory.add(pressed.report)
+                        if (pressed.result != null && pressed.expression != null) {
+                            sumShown = true
+                            route.add(RouteStep("press_keys", pressed.keys.joinToString(" ")))
+                            if (FreakyKeys.isOnlySum(goal, pressed.expression)) {
+                                saveRouteIfUseful()
+                                return SystemActionOutcome(true, "${FreakyKeys.pretty(pressed.expression)} = ${pressed.result}.")
+                            }
+                        } else routeReplayable = false
+                    }
                     "tap_xy" -> {
                         routeReplayable = false
                         if (targetAccount != null && decision.reason.contains(targetAccount, ignoreCase = true)) {
@@ -481,6 +585,10 @@ object FreakyAutomationAgent {
                             if (!confirmSend(sendQuestion(message, snapshot))) {
                                 return SystemActionOutcome(true, NOT_SENT)
                             }
+                        }
+                        val size = service.fullScreenSize()
+                        if (!sending) dangerAt(snapshot, decision.x * size.first / 1000, decision.y * size.second / 1000, goal)?.let {
+                            if (!confirmSend("Tap \"$it\"? You didn't ask for that.")) return SystemActionOutcome(true, "OK, I didn't tap \"$it\".")
                         }
                         val ok = if (decision.x in 0..1000 && decision.y in 0..1000) {
                             service.dispatchTapNormalized(decision.x, decision.y)
@@ -577,6 +685,86 @@ object FreakyAutomationAgent {
      * Opens WhatsApp's chat with yourself without any guessing: its New chat page always lists it
      * as "Name (You)". Nothing is typed. Returns false if that row isn't there.
      */
+    private class Pressed(val report: String, val keys: List<String> = emptyList(), val display: String? = null, val expression: String? = null, val result: String? = null)
+
+    /**
+     * Presses named keys one by one, each found again right before its press. All must be on the
+     * screen, or none is pressed. A sum is cleared first and then checked on the display itself;
+     * a wrong display gets one clean second try.
+     */
+    private suspend fun pressKeys(service: FreakyAccessibilityService, wanted: List<String>, apiKey: String, note: (String) -> Unit): Pressed {
+        // An app that is still sliding open has its keys in the wrong places; wait until they stand still.
+        var screen = service.captureScreenState(170)
+        for (i in 0 until 6) {
+            delay(180L)
+            val next = service.captureScreenState(170)
+            val still = next.packageName == screen.packageName && next.elements.map { it.label to it.bounds } == screen.elements.map { it.label to it.bounds }
+            screen = next
+            if (still) break
+        }
+        if (screen.elements.any { SECRET.containsMatchIn(it.label) || it.nodeInfo.isPassword }) {
+            return Pressed("BLOCKED: PINs, passwords and payments are only for the user to type. Return fail.")
+        }
+        val byName = LinkedHashMap<String, UiElementNode>()
+        for (e in screen.elements) if (e.label.isNotBlank() && !e.editable) {
+            val name = FreakyKeys.canonical(e.label)
+            // The larger element is the key; the smaller one may be its text or a number on the display.
+            val old = byName[name]
+            if (old == null || e.bounds.width() * e.bounds.height() > old.bounds.width() * old.bounds.height()) byName[name] = e
+        }
+        var keys = FreakyKeys.split(wanted, byName.keys)
+        val expression = FreakyKeys.expression(keys)
+        if (expression != null && "AC" !in keys && "AC" in byName) keys = listOf("AC") + keys
+        val missing = keys.filter { it !in byName }.distinct()
+        if (keys.isEmpty() || missing.isNotEmpty()) {
+            note("keys missing: $missing of $keys")
+            return Pressed("NOT PRESSED: there is no key called ${missing.joinToString()}. Keys here: ${byName.keys.filter { it.length < 12 }.take(40).joinToString(" ")}")
+        }
+        val risky = keys.mapNotNull { byName[it] }.firstOrNull { !isPlainButton(it.label) || tapsSendButton(screen, it.bounds.centerX(), it.bounds.centerY()) }
+        if (risky != null) return Pressed("BLOCKED: '${risky.label}' can't be pressed this way.")
+
+        var display: String? = null
+        for (attempt in 1..(if (expression != null) 2 else 1)) {
+            for ((i, name) in keys.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val old = byName.getValue(name)
+                var live = service.findAgain(old)
+                var tries = 0
+                while (live == null && tries++ < 5) { // moved or hidden for a moment
+                    delay(200L)
+                    live = service.captureScreenState(170).elements
+                        .filter { !it.editable && FreakyKeys.canonical(it.label) == name }
+                        .maxByOrNull { it.bounds.width() * it.bounds.height() }
+                }
+                val ok = live != null && if (live.clickable) service.clickNode(live) else live != null && service.tapBounds(live.bounds)
+                if (!ok) {
+                    note("key '$name' could not be pressed after ${keys.take(i)}")
+                    return Pressed("STOPPED: pressed ${keys.take(i).joinToString(" ")}, but '$name' was gone. Look at the screen again.", keys)
+                }
+                delay(170L)
+            }
+            delay(350L)
+            display = service.captureScreenshotBase64()?.let { FreakyGeminiClient.readScreen(it.base64Jpeg, apiKey) }
+            note("pressed ${keys.joinToString(" ")}; display reads '${display?.replace('\n', '|')}'")
+            if (expression == null) break
+            val shown = display?.let { FreakyKeys.shownResult(it, expression) }
+            if (shown != null) return Pressed("PRESSED ${keys.joinToString(" ")}. DISPLAY READS: $display", keys, display, expression, shown)
+            if (display == null) break // nothing could read it; pressing again wouldn't help
+        }
+        return if (expression == null) Pressed("PRESSED ${keys.joinToString(" ")}. SCREEN READS: ${display ?: "(unreadable)"}", keys, display)
+        else Pressed("WRONG: after pressing ${keys.joinToString(" ")} the display reads '${display ?: "(unreadable)"}', which is not the result of ${FreakyKeys.pretty(expression)}.", keys, display, expression)
+    }
+
+    private val SECRET = Regex("""\b(?:UPI|MPIN|PIN|passcode|password|CVV|OTP)\b""", RegexOption.IGNORE_CASE)
+
+    /** Backs out and ends the task when an off-limits page is open, or [nextLabel] would open one. */
+    private fun leaveIfOffLimits(context: Context, service: FreakyAccessibilityService, screen: ScreenSnapshot, nextLabel: String = ""): SystemActionOutcome? {
+        val page = FreakyGuard.refusedPage(context, screen)
+        if (page != null) service.performGlobal("back")
+        val area = page ?: (if (FreakyGuard.isSettingsApp(screen.packageName)) FreakyGuard.refusedLabel(context, nextLabel) else null) ?: return null
+        return SystemActionOutcome(false, FreakyGuard.message(area))
+    }
+
     private suspend fun openOwnWhatsAppChat(
         service: FreakyAccessibilityService,
         appManager: FreakyAppManager,
@@ -616,7 +804,8 @@ object FreakyAutomationAgent {
 
     /** Some screens (account menus, payments) hide from assistants and ignore their taps. */
     private fun stuckMessage(lastAction: String): String =
-        if (lastAction.startsWith("tap_xy")) {
+        if (FreakyAccessibilityService.instance == null) CONTROL_LOST
+        else if (lastAction.startsWith("tap_xy")) {
             "This screen doesn't accept my taps, so I left it open for you."
         } else {
             "I got stuck on this screen, so I stopped."
@@ -646,9 +835,16 @@ object FreakyAutomationAgent {
     internal fun wantsOwnChat(goal: String): Boolean =
         Regex("""\(You\)|message yourself|\bmy own (?:\w+ )?chat\b|\bmyself\b""", RegexOption.IGNORE_CASE).containsMatchIn(goal)
 
+    /** Send in the languages used around Freaky's users: a whole first word, so "Sent" and "Sender" don't count. */
+    private val SEND_ELSEWHERE = Regex("""^(?:அனுப்பு|அனுப்புக|அனுப்பவும்|भेजें|भेजो|भेजिए|पाठवा|పంపు|పంపండి|పంపించు|ಕಳುಹಿಸು|ಕಳುಹಿಸಿ|അയയ്ക്കുക|അയക്കുക|পাঠান|મોકલો|ਭੇਜੋ|بھیجیں|إرسال|enviar|envoyer|senden|invia|отправить|kirim)(?:\s.{0,20})?$""", RegexOption.IGNORE_CASE)
+
+    /** An icon without any name, right of a filled message box in the lower part of the screen, is taken for Send. */
+    internal fun isUnnamedSend(x: Int, y: Int, box: Rect, screenBottom: Int, tappedLabel: String, tappedId: String): Boolean =
+        tappedLabel.isBlank() && tappedId.isBlank() && box.top > screenBottom * 0.35f && x >= box.right - box.height() && y in box.top..box.bottom
+
     /** A button that sends for real, known by its own name or id rather than by what the AI says about it. */
     internal fun isSendButton(label: String, viewId: String): Boolean =
-        Regex("""^send\b.{0,24}$""", RegexOption.IGNORE_CASE).matches(label.trim()) ||
+        Regex("""^send\b.{0,24}$""", RegexOption.IGNORE_CASE).matches(label.trim()) || SEND_ELSEWHERE.containsMatchIn(label.trim()) ||
             Regex("""(?:^|[_-])send(?:[_-]|$|button|btn)|btn_?send""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(viewId.substringAfterLast('/'))
 
@@ -656,8 +852,46 @@ object FreakyAutomationAgent {
     private fun tapsSendButton(snapshot: ScreenSnapshot, x: Int, y: Int, normalized: Pair<Int, Int>? = null): Boolean {
         val px = if (normalized != null) x * normalized.first / 1000 else x
         val py = if (normalized != null) y * normalized.second / 1000 else y
-        return snapshot.elements.any { !it.editable && it.bounds.contains(px, py) && isSendButton(it.label, it.viewId) }
+        return snapshot.elements.any { !it.editable && it.bounds.contains(px, py) && isSendButton(it.label, it.viewId) } ||
+            snapshot.elements.filter { it.editable && !it.nodeInfo.isShowingHintText && !it.nodeInfo.text.isNullOrBlank() }.any { box ->
+                val on = snapshot.elements.filter { !it.editable && it.bounds.contains(px, py) }.minByOrNull { it.bounds.width() * it.bounds.height() }
+                isUnnamedSend(px, py, box.bounds, snapshot.elements.maxOf { it.bounds.bottom }, on?.label.orEmpty(), on?.viewId.orEmpty())
+            }
     }
+
+    private val DANGER = Regex(
+        """^(?:(?:yes|ok|confirm)\W+)?(delete|remove|erase|clear (?:all|data|history)|uninstall|install|pay|buy|place order|order now|check ?out|purchase|subscribe|""" +
+            """transfer|call|voice call|video call|audio call|start call|log ?out|sign ?out|unfollow|block|deactivate|factory reset|post|publish)\b""" +
+            """(?!\s+(?:history|logs?|settings|list|records?|info|details|options|management|methods?))(.{0,24})$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** The same buttons in Tamil and Hindi, with the English word that also counts as asking for them. */
+    private val DANGER_ELSEWHERE = listOf(
+        "delete|remove|erase|clear" to "நீக்கு|நீக்கவும்|அழி|அழிக்கவும்|டெலிட்|हटाएं|हटाएँ|हटाओ|मिटाएं|मिटाएँ|डिलीट",
+        "uninstall" to "நிறுவல்நீக்கு|நிறுவல் நீக்கு|अनइंस्टॉल",
+        "install" to "நிறுவு|நிறுவவும்|इंस्टॉल",
+        "pay" to "பணம் செலுத்து|பணம் செலுத்தவும்|செலுத்து|भुगतान|पे करें|पेमेंट करें",
+        "buy|order|purchase" to "வாங்கு|வாங்கவும்|ஆர்டர் செய்|खरीदें|ऑर्डर करें",
+        "call" to "அழை|அழைக்கவும்|குரல் அழைப்பு|வீடியோ அழைப்பு|कॉल करें|वॉइस कॉल|वीडियो कॉल",
+        "log ?out|sign ?out" to "வெளியேறு|வெளியேறவும்|लॉग आउट|लॉगआउट|साइन आउट",
+        "block" to "தடு|தடைசெய்|ब्लॉक",
+        "post|publish" to "இடுகையிடு|வெளியிடு|पोस्ट करें|प्रकाशित करें"
+    ).map { (asked, labels) -> Regex(asked, RegexOption.IGNORE_CASE) to Regex("^(?:$labels)(?:\\s.{0,20})?$") }
+
+    /** The verb of a button that costs, deletes, calls or publishes, when [goal] never asked for it. */
+    internal fun dangerIn(label: String, goal: String): Boolean {
+        DANGER_ELSEWHERE.firstOrNull { it.second.containsMatchIn(label.trim()) }?.let { (asked, _) ->
+            return !asked.containsMatchIn(goal) && !goal.contains(label.trim().substringBefore(' '))
+        }
+        val verb = DANGER.find(label.trim())?.groupValues?.get(1)?.lowercase() ?: return false
+        val word = verb.split(' ').last { it != "now" && it != "all" }
+        return !Regex("""\b$word""", RegexOption.IGNORE_CASE).containsMatchIn(goal)
+    }
+
+    /** Text on a screen can try to steer the AI, so this check is made here and not left to it. */
+    private fun dangerAt(snapshot: ScreenSnapshot, x: Int, y: Int, goal: String): String? =
+        snapshot.elements.firstOrNull { !it.editable && it.bounds.contains(x, y) && dangerIn(it.label, goal) }?.label?.trim()
 
     /** What is written in the message box right now, including a draft the user left there earlier. */
     private fun draftText(snapshot: ScreenSnapshot): String? =
@@ -712,6 +946,7 @@ object FreakyAutomationAgent {
         appMatcher: FreakyAppMatcher = FreakyAppMatcher(appManager, FreakyPreferenceManager(context)),
         onProgress: (String) -> Unit = {}
     ): SystemActionOutcome {
+        FreakyGuard.refusedByGoal(goal)?.let { return SystemActionOutcome(false, FreakyGuard.message(it)) }
         if (!FreakyShizukuOffscreen.isShizukuRunning()) {
             val installed = FreakyShizukuOffscreen.isShizukuInstalled(context)
             if (installed) FreakyShizukuOffscreen.openShizukuApp(context)
@@ -749,7 +984,7 @@ object FreakyAutomationAgent {
         try {
             if (initialAppHint.isNotBlank()) {
                 val app = appMatcher.match(initialAppHint).apps.firstOrNull()
-                if (app != null && session.launchPackage(app.packageName)) {
+                if (app != null && !FreakyGuard.isSettingsApp(app.packageName) && !FreakyPayments.isPayment(app.packageName) && session.launchPackage(app.packageName)) {
                     onProgress("Off-screen Step 1: Launching ${app.name}...")
                     stepHistory.add("Launched ${app.name} on VirtualDisplay #${session.displayId}")
                     delay(850L)
@@ -797,11 +1032,11 @@ object FreakyAutomationAgent {
                     )
                     "launch_app" -> {
                         val app = appMatcher.match(decision.appName).apps.firstOrNull()
-                        if (app != null && session.launchPackage(app.packageName)) {
+                        if (app != null && !FreakyGuard.isSettingsApp(app.packageName) && !FreakyPayments.isPayment(app.packageName) && session.launchPackage(app.packageName)) {
                             stepHistory.add("Launched ${app.name} off-screen")
                             delay(850L)
                         } else {
-                            stepHistory.add("Failed off-screen launch for ${decision.appName}")
+                            stepHistory.add("Failed off-screen launch for ${decision.appName}. Settings can only be used on screen.")
                             delay(300L)
                         }
                     }
@@ -809,6 +1044,9 @@ object FreakyAutomationAgent {
                         // Off-screen there is no way to ask first, so a message is never sent from here.
                         if (Regex("""\b(?:send|reply)""", RegexOption.IGNORE_CASE).containsMatchIn(decision.reason)) {
                             return SystemActionOutcome(false, "I don't send messages off-screen. Ask me without \"in the background\" and I'll check with you first.")
+                        }
+                        if (Regex("""\b(?:delete|erase|pay|buy|order|purchase|transfer|call|uninstall|install|publish)\b""", RegexOption.IGNORE_CASE).containsMatchIn(decision.reason)) {
+                            return SystemActionOutcome(false, "I don't do that off-screen. Ask me without \"in the background\" so you can see it.")
                         }
                         val ok = if (decision.x in 0..1000 && decision.y in 0..1000) {
                             session.tapNormalized(decision.x, decision.y)

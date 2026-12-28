@@ -18,3 +18,5 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+# Copied from PRIVACY.md at build time
+app/src/main/assets/privacy.md

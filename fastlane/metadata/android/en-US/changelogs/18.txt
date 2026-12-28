@@ -1,0 +1,7 @@
+Freaky updates itself: it checks for new versions, installs them while you are not using it, or shows "New update available". No GitHub visit needed.
+Six natural Tamil and Thanglish voices. The phone's voice steps in when they can't be reached.
+Live answers use several sources at once, with exact exchange rates and crypto prices.
+Freaky's logo and a real Stop task button in the island.
+The voice button works while Freaky waits for your answer.
+The chat logo no longer spins.
+Calculator 

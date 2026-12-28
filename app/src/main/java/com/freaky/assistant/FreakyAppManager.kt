@@ -93,6 +93,7 @@ class FreakyAppManager(private val context: Context) {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (fresh) launchIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
             context.startActivity(launchIntent)
+            FreakyPayments.stepAside(context, app.packageName) // at once, without waiting for the app to appear
             true
         } catch (e: Exception) {
             false

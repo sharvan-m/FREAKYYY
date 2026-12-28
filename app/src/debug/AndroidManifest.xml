@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- USB test builds only: lets the updater read a test file from the laptop. Never in a public version. -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>

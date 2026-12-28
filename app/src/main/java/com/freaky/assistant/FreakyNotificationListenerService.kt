@@ -40,6 +40,17 @@ class FreakyNotificationListenerService : NotificationListenerService() {
         private val recentItems = CopyOnWriteArrayList<FreakyNotificationItem>()
 
         fun hasNotificationAccess(context: Context): Boolean {
+            if (FreakySwitches.isOff(context, FreakySwitches.NOTIFICATIONS)) return false
+            return isGranted(context)
+        }
+
+        /** Switched off in Freaky: forget what was read and let Android disconnect the listener. */
+        fun disconnect() {
+            recentItems.clear()
+            runCatching { instance?.requestUnbind() }
+        }
+
+        fun isGranted(context: Context): Boolean {
             return try {
                 NotificationManagerCompat.getEnabledListenerPackages(context)
                     .contains(context.packageName)
@@ -215,6 +226,7 @@ class FreakyNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        if (FreakySwitches.isOff(this, FreakySwitches.NOTIFICATIONS)) { disconnect(); return } // e.g. after a restart
         refreshFromActive()
     }
 
@@ -249,7 +261,7 @@ class FreakyNotificationListenerService : NotificationListenerService() {
     }
 
     private fun recordNotification(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName) return
+        if (sbn.packageName == packageName || FreakySwitches.isOff(this, FreakySwitches.NOTIFICATIONS)) return
         val notification = sbn.notification ?: return
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
@@ -285,7 +297,7 @@ class FreakyNotificationListenerService : NotificationListenerService() {
     }
 
     private fun extractNotificationText(extras: Bundle): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // older phones use the plain text below
             @Suppress("DEPRECATION")
             val rawMessages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
             if (!rawMessages.isNullOrEmpty()) {

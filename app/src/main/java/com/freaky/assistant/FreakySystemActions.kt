@@ -53,15 +53,28 @@ data class ResolvedContact(
 object FreakySystemActions {
 
     fun hasPermission(context: Context, permission: String): Boolean {
-        return ContextCompat.checkSelfPermission(context, permission) ==
-            PackageManager.PERMISSION_GRANTED
+        return FreakySwitches.keyFor(permission)?.let { FreakySwitches.isOff(context, it) } != true && isGranted(context, permission)
     }
 
+    /** Android's own answer, whatever Freaky's switch says. */
+    fun isGranted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
     fun canWriteSystemSettings(context: Context): Boolean {
-        return Settings.System.canWrite(context)
+        return !FreakySwitches.isOff(context, FreakySwitches.SYSTEM) && Settings.System.canWrite(context)
+    }
+
+    fun openAppDetails(context: Context) {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {
+        }
     }
 
     fun hasDndAccess(context: Context): Boolean {
+        if (FreakySwitches.isOff(context, FreakySwitches.DND)) return false
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return false
         return nm.isNotificationPolicyAccessGranted
@@ -218,6 +231,7 @@ object FreakySystemActions {
         if (durationSeconds <= 0) {
             return SystemActionOutcome(false, "Tell me how long the timer should be.")
         }
+        if (durationSeconds > 86_400) return SystemActionOutcome(false, "A timer can run for 24 hours at most. I can set an alarm instead.")
 
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, durationSeconds)
@@ -639,10 +653,9 @@ object FreakySystemActions {
     suspend fun openQrScanner(context: Context): SystemActionOutcome {
         val service = FreakyAccessibilityService.instance
         if (service == null) {
-            openAccessibilitySettings(context)
             return SystemActionOutcome(
                 false,
-                "Enable Freaky Device Control in Accessibility Settings so I can tap Scan code."
+                FreakyAutomationAgent.CONTROL_OFF
             )
         }
         service.performGlobal("quick_settings")
@@ -982,6 +995,12 @@ object FreakySystemActions {
     private fun blocked(streamLabel: String) =
         SystemActionOutcome(false, "Your phone blocked the $streamLabel volume change. Try the volume keys.")
 
+    /** Part of the RAM is held back for the hardware, so the total is rounded up to the size it was sold as. */
+    internal fun ramInGb(total: Long, advertised: Long): Int {
+        val gb = maxOf(total, advertised) / 1_073_741_824.0
+        return listOf(1, 2, 3, 4, 6, 8, 12, 16, 18, 24, 32).firstOrNull { gb <= it + 0.05 } ?: Math.ceil(gb).toInt()
+    }
+
     /** Facts about this phone, read directly instead of asking the AI or opening Settings. */
     fun deviceInfo(context: Context, what: String): SystemActionOutcome = when (what) {
         "battery" -> {
@@ -991,6 +1010,12 @@ object FreakySystemActions {
             val charging = (status?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
             if (level < 0) SystemActionOutcome(false, "I couldn't read the battery level.")
             else SystemActionOutcome(true, "Battery is at ${level * 100 / scale.coerceAtLeast(1)}%${if (charging) " and plugged in" else ""}.")
+        }
+        "ram" -> {
+            val m = android.app.ActivityManager.MemoryInfo()
+            context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(m)
+            val advertised = if (android.os.Build.VERSION.SDK_INT >= 34) m.advertisedMem else 0L
+            SystemActionOutcome(true, "Your phone has ${ramInGb(m.totalMem, advertised)} GB of RAM.")
         }
         "storage" -> {
             val free = android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes
@@ -1088,6 +1113,7 @@ object FreakySystemActions {
                 }
             }
         } catch (_: SecurityException) {
+            FreakySwitches.blocked(context, FreakySwitches.DND)?.let { return it }
             openNotificationPolicySettings(context)
             SystemActionOutcome(
                 false,
@@ -1099,6 +1125,7 @@ object FreakySystemActions {
     }
 
     fun setRingerMode(context: Context, mode: String): SystemActionOutcome {
+        FreakySwitches.blocked(context, FreakySwitches.DND)?.let { return it }
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return SystemActionOutcome(false, "Audio service is unavailable.")
 
@@ -1134,6 +1161,7 @@ object FreakySystemActions {
     }
 
     fun setDoNotDisturb(context: Context, enabled: Boolean): SystemActionOutcome {
+        FreakySwitches.blocked(context, FreakySwitches.DND)?.let { return it }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return SystemActionOutcome(false, "Notification service is unavailable.")
 
@@ -1166,6 +1194,7 @@ object FreakySystemActions {
         operation: String = "set",
         levelPercent: Int = 50
     ): SystemActionOutcome {
+        FreakySwitches.blocked(context, FreakySwitches.SYSTEM)?.let { return it }
         if (!Settings.System.canWrite(context)) {
             openWriteSettingsPermission(context)
             return SystemActionOutcome(
@@ -1232,10 +1261,9 @@ object FreakySystemActions {
     fun executeGlobalAction(context: Context, action: String): SystemActionOutcome {
         val service = FreakyAccessibilityService.instance
             ?: run {
-                openAccessibilitySettings(context)
                 return SystemActionOutcome(
                     false,
-                    "Enable Freaky Device Control in Accessibility Settings so I can press $action."
+                    FreakyAutomationAgent.CONTROL_OFF
                 )
             }
 
@@ -1249,6 +1277,8 @@ object FreakySystemActions {
 
     fun openSettingsPage(context: Context, target: String): SystemActionOutcome {
         val normalized = target.trim().lowercase(Locale.ROOT)
+        val area = if (normalized.startsWith("developer")) "Developer options" else FreakyGuard.areaIn(normalized.replace('_', ' '))
+        if (area != null) return SystemActionOutcome(false, FreakyGuard.message(area))
         val action = when (normalized) {
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
             "wifi", "wi-fi", "wlan" -> Settings.ACTION_WIFI_SETTINGS
@@ -1274,13 +1304,10 @@ object FreakySystemActions {
             "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
             "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
-            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "security", "privacy" -> Settings.ACTION_SECURITY_SETTINGS
             "notification_history" -> "android.settings.NOTIFICATION_HISTORY"
             "notifications", "dnd" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
             "date", "time", "date_time" -> Settings.ACTION_DATE_SETTINGS
-            "developer", "developer_options", "wireless_debugging", "wireless debugging" ->
-                Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
 
@@ -1291,7 +1318,7 @@ object FreakySystemActions {
         } catch (_: Exception) {
             val fallbackAction = when (normalized) {
                 "notification_history" -> Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
-                "extra_dim", "extra dim", "reduce_bright_colors" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+                "extra_dim", "extra dim", "reduce_bright_colors" -> Settings.ACTION_DISPLAY_SETTINGS
                 else -> Settings.ACTION_SETTINGS
             }
             try {
@@ -1395,6 +1422,7 @@ object FreakySystemActions {
         settingName: String,
         enabled: Boolean
     ): SystemActionOutcome {
+        FreakySwitches.blocked(context, FreakySwitches.neededByToggle(settingName))?.let { return it }
         val setting = settingName.trim().lowercase(Locale.ROOT)
         val stateWord = if (enabled) "on" else "off"
 
@@ -1682,10 +1710,15 @@ object FreakySystemActions {
     }
 
     fun openAccessibilitySettings(context: Context) {
+        FreakyPayments.waitForReturn(context)
         try {
             context.startActivity(
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    // Phones that support it scroll to Freaky's row and highlight it.
+                    val row = android.content.ComponentName(context, FreakyAccessibilityService::class.java).flattenToString()
+                    putExtra(":settings:fragment_args_key", row)
+                    putExtra(":settings:show_fragment_args", android.os.Bundle().apply { putString(":settings:fragment_args_key", row) })
                 }
             )
         } catch (_: Exception) {
@@ -1807,6 +1840,7 @@ object FreakySystemActions {
 
     /** Sets how long the screen stays on before sleeping. Needs "Modify system settings". */
     fun setScreenTimeout(context: Context, seconds: Int): SystemActionOutcome {
+        FreakySwitches.blocked(context, FreakySwitches.SYSTEM)?.let { return it }
         if (seconds <= 0) return SystemActionOutcome(false, "How long should the screen stay on?")
         if (!canWriteSystemSettings(context)) {
             openWriteSettingsPermission(context)

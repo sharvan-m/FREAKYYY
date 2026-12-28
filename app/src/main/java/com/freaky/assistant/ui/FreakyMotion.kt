@@ -30,15 +30,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +54,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -67,6 +72,22 @@ private val LocalMorphVisibility = compositionLocalOf<AnimatedVisibilityScope?> 
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val morphBounds = BoundsTransform { _, _ -> tween(MOVE_MS, easing = MoveEasing) }
+
+/** How many page animations are running right now. */
+internal val pagesMoving = mutableIntStateOf(0)
+
+/** False while a page is still opening, so what lies below the first screen is built after the motion. */
+@Composable
+fun rememberPageSettled(): Boolean {
+    var settled by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!settled) {
+            snapshotFlow { pagesMoving.intValue }.first { it == 0 }
+            settled = true
+        }
+    }
+    return settled
+}
 
 /** Marks the button, row or card that the page with the same [key] opens from. */
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -113,6 +134,13 @@ fun MorphNavHost(
     val latestTarget by rememberUpdatedState(target)
     val latestOnBack by rememberUpdatedState(onBack)
     val latestSettled by rememberUpdatedState(onSettled)
+
+    // The background holds still while a page moves, which leaves the whole frame to the page.
+    val moving = seek.currentState != seek.targetState
+    DisposableEffect(moving) {
+        if (moving) pagesMoving.intValue++
+        onDispose { if (moving) pagesMoving.intValue-- }
+    }
 
     LaunchedEffect(target) {
         visited += target
@@ -176,7 +204,8 @@ fun MorphNavHost(
             // The page carries a solid surface while it travels, dissolving into the aurora on arrival.
             val surface = this.transition.animateFloat(
                 transitionSpec = {
-                    if (targetState == EnterExitState.Visible) tween(200, delayMillis = MOVE_MS - 200) else tween(70)
+                    if (targetState == EnterExitState.Visible) tween(200, delayMillis = MOVE_MS - 200)
+                    else tween(24) // solid almost at once, or a slow back swipe shows both pages' text
                 },
                 label = "surface"
             ) { if (it == EnterExitState.Visible) 0f else 1f }

@@ -153,11 +153,13 @@ class FreakyAssistActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        FreakyUpdater.useStarted()
         visible.value = true
     }
 
     override fun onStop() {
         super.onStop()
+        FreakyUpdater.useEnded()
         visible.value = false
     }
 
@@ -225,6 +227,7 @@ fun FreakyAssistOverlay(
         if (leaving) return
         leaving = true
         controller.cancelListening()
+        controller.stopSpeaking()
         scope.launch {
             reveal.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
             onDismiss()
@@ -232,7 +235,15 @@ fun FreakyAssistOverlay(
     }
 
     // Step aside (without cancelling the running task) when Freaky acts in another app.
+    var permissionAnswer by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val askPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { allowed -> permissionAnswer?.invoke(allowed); permissionAnswer = null }
     LaunchedEffect(controller) {
+        controller.onNeedPermission = { permission, answer ->
+            permissionAnswer = answer
+            askPermission.launch(permission)
+        }
         controller.onExternalAction = {
             controller.cancelListening()
             onStepAside()
@@ -387,10 +398,11 @@ fun FreakyAssistOverlay(
                     ) {
                         val heard = controller.partialTranscript.ifBlank { lastUser?.text.orEmpty() }
                         if (heard.isNotBlank()) {
-                            val shimmer = rememberShimmer()
+                            val shimmer = if (listening) rememberShimmer() else null
                             Text(
                                 heard,
-                                color = if (listening) FreakyColors.Ice.copy(alpha = shimmer) else FreakyColors.TextSecondary,
+                                Modifier.graphicsLayer { alpha = shimmer?.value ?: 1f },
+                                color = if (listening) FreakyColors.Ice else FreakyColors.TextSecondary,
                                 fontSize = if (listening) 19.sp else 14.sp,
                                 lineHeight = if (listening) 25.sp else 19.sp,
                                 fontWeight = if (listening) FontWeight.Medium else FontWeight.Normal
@@ -486,7 +498,7 @@ fun FreakyAssistOverlay(
                     }
                 )
                 Spacer(Modifier.width(6.dp))
-                val canSend = input.isNotBlank() && !busy
+                val canSend = input.isNotBlank() && (!busy || controller.pending != null)
                 Box(
                     Modifier
                         .size(42.dp)

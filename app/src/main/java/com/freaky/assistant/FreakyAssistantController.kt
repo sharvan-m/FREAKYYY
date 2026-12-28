@@ -92,6 +92,11 @@ class FreakyAssistantController(
 
     /** Host hook to bring up the unlock screen (an Activity can call requestDismissKeyguard). */
     var onNeedUnlock: (() -> Unit)? = null
+    /** Host hook for Android's permission question; the answer comes back in the callback. */
+    var onNeedPermission: ((String, (Boolean) -> Unit) -> Unit)? = null
+    /** Freaky just asked "Which city?"; true when the question was about tomorrow. */
+    private var cityAskedFor: Boolean? = null
+    private var islandStop: (() -> Unit)? = null
 
     private fun isPhoneLocked(): Boolean =
         (appContext.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
@@ -131,6 +136,10 @@ class FreakyAssistantController(
         onPartial = { words -> onMain { partialTranscript = words } }
     )
 
+    init {
+        speaker.onNotice = { hint = it }
+    }
+
     // ---- Input ------------------------------------------------------------------------------
 
     /** Handles a typed or spoken request. */
@@ -138,8 +147,14 @@ class FreakyAssistantController(
         val text = raw.trim()
         if (text.isBlank()) return
         hint = ""
+        speaker.stop() // a new request: the last answer has been heard
 
         val waiting = pending
+        if (waiting != null && STOP_WORDS.matches(text)) {
+            appendMessage(isUser = true, text = text)
+            cancelPending()
+            return
+        }
         if (waiting != null) {
             val picked = FreakyChoiceResolver.resolve(text, waiting)
             if (picked != null) {
@@ -169,7 +184,13 @@ class FreakyAssistantController(
             pending = null
         }
         reAsks = 0
+        FreakyLanguage.lastInput = text
 
+        if (isThinking && STOP_WORDS.matches(text)) {
+            appendMessage(isUser = true, text = text)
+            stop("asked")
+            return
+        }
         if (isThinking) {
             // Never swallow a request silently.
             hint = "Still on the last task. Stop it first, or wait."
@@ -180,7 +201,12 @@ class FreakyAssistantController(
 
         val apiKey = preferenceManager.getGeminiApiKey()
         val backupKey = preferenceManager.getBackupAiKey()
+        val cityFor = cityAskedFor
+        cityAskedFor = null
         val local = FreakyCommandHandler.detectCommand(text).let { cmd ->
+            if (cityFor != null && cmd.type == FreakyCommandType.UNKNOWN && FreakyWeather.looksLikeCity(text)) {
+                return@let FreakyCommand(FreakyCommandType.WEB_ANSWER, target = "weather in ${text.trim().trimEnd('.', '?', '!', ',')}" + if (cityFor) " tomorrow" else "")
+            }
             // "open mum contact", "open incognito mode", "open Notepad": not an installed app name,
             // so let the AI work out what was meant instead of replying "I couldn't find it".
             if (cmd.type == FreakyCommandType.OPEN_APP &&
@@ -206,7 +232,7 @@ class FreakyAssistantController(
         }
 
         if (local.type == FreakyCommandType.UNKNOWN && apiKey.isBlank() && backupKey.isBlank()) {
-            respond("I didn't understand that. Add a Gemini API key in Settings to enable AI replies.", isError = true)
+            respond("I need a free Gemini key to answer that. Add it in Settings, under API keys.", isError = true)
             return
         }
 
@@ -298,7 +324,8 @@ class FreakyAssistantController(
             apiKey = apiKey,
             backupApiKey = backupKey,
             onProgress = { line -> onMain { recordProgress(line) } },
-            confirm = { question -> confirmMidTask(question) }
+            confirm = { question -> confirmMidTask(question) },
+            askLocation = { askForLocation() }
         )
         when (outcome) {
             is FreakyExecutionOutcome.Completed -> {
@@ -308,9 +335,11 @@ class FreakyAssistantController(
                 } else {
                     FreakyLanguage.split(outcome.message)
                 }
+                if (command.type == FreakyCommandType.WEB_ANSWER && FreakyWeather.asksForCity(display)) cityAskedFor = FreakyWeather.isTomorrow(command.target)
+                val isWeather = FreakyWeather.isHere(command.target) || FreakyGeminiClient.weatherCity(command.target) != null
                 // Freaky's own action messages are English; say them in Tamil / Thanglish too.
                 if (!isError && FreakyLanguage.needsLocalizing && !FreakyLanguage.hasTamilScript(display) &&
-                    command.type != FreakyCommandType.CHAT && command.type != FreakyCommandType.WEB_ANSWER
+                    command.type != FreakyCommandType.CHAT && (command.type != FreakyCommandType.WEB_ANSWER || isWeather)
                 ) {
                     FreakyGeminiClient.localize(display, apiKey, backupKey)?.let { localized ->
                         val parts = FreakyLanguage.split(localized)
@@ -318,7 +347,9 @@ class FreakyAssistantController(
                         speech = parts.second
                     }
                 }
-                if (FreakyLanguage.looksThanglish(speech)) {
+                if (!FreakyLanguage.hasTamilScript(speech) && (FreakyLanguage.looksThanglish(speech) ||
+                        (FreakyLanguage.looksThanglish(FreakyLanguage.lastInput) && command.type == FreakyCommandType.WEB_ANSWER))
+                ) {
                     FreakyGeminiClient.toTamilScript(speech, apiKey, backupKey)?.let { speech = it }
                 }
                 // Actions get a short result on screen too ("AC turned on."), not a step-by-step story.
@@ -349,7 +380,9 @@ class FreakyAssistantController(
         stepTrace.clear()
         progress = label
         isThinking = true
-        FreakyAccessibilityService.onStopTapped = { onMain { stop("island") } }
+        val stopFromIsland: () -> Unit = { onMain { stop("island") } }
+        islandStop = stopFromIsland
+        FreakyAccessibilityService.onStopTapped = stopFromIsland
         lateinit var job: Job
         job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
@@ -365,6 +398,8 @@ class FreakyAssistantController(
             }
         }
         activeJob = job
+        FreakyUpdater.useStarted() // never update in the middle of a task
+        job.invokeOnCompletion { FreakyUpdater.useEnded() }
         job.start()
     }
 
@@ -393,9 +428,14 @@ class FreakyAssistantController(
         }
     }
 
+    /** Silences Freaky without stopping what it is doing. */
+    fun stopSpeaking() = speaker.stop()
+
     fun cancelPending() {
         val waiting = pending
         if (waiting != null) {
+            speaker.stop()
+            cancelListening()
             pending = null
             if (waiting.holdsTask) {
                 waiting.decline() // the task itself answers "Okay, I didn't send it."
@@ -450,6 +490,10 @@ class FreakyAssistantController(
 
     fun startListening() {
         if (isListening) return
+        if (FreakySwitches.isOff(appContext, FreakySwitches.MICROPHONE)) {
+            hint = FreakySwitches.offMessage(FreakySwitches.MICROPHONE)
+            return
+        }
         if (!FreakySystemActions.hasPermission(appContext, Manifest.permission.RECORD_AUDIO)) {
             listenAfterPermission = true
             needsMicPermission = true
@@ -509,13 +553,18 @@ class FreakyAssistantController(
 
     /** Sends a picture from the gallery with an optional question, answered by Gemini vision. */
     fun submitImage(question: String, uri: android.net.Uri) {
-        if (isThinking) return
+        if (isThinking) {
+            hint = "Still on the last task. Stop it first, or wait."
+            return
+        }
+        hint = ""
+        speaker.stop()
         val q = question.trim()
         val id = nextMessageId
         val chat = conversationId
         appendMessage(isUser = true, text = q, imageUri = uri.toString())
         // Keep our own copy: access to the gallery's picture ends when Freaky restarts.
-        if (uri.scheme != "file") scope.launch {
+        if (uri.scheme != "file" || uri.path.orEmpty().startsWith(appContext.cacheDir.path)) scope.launch {
             val saved = withContext(Dispatchers.IO) { savePicture(uri) } ?: return@launch
             val at = if (chat == conversationId) messages.indexOfFirst { it.id == id } else -1
             if (at >= 0) {
@@ -523,7 +572,9 @@ class FreakyAssistantController(
                 persist()
             }
         }
-        val apiKey = preferenceManager.getGeminiApiKey()
+        val backupKey = preferenceManager.getBackupAiKey()
+        // A Groq key can't look at pictures; a second Gemini key can.
+        val apiKey = preferenceManager.getGeminiApiKey().ifBlank { backupKey.takeUnless { it.startsWith("gsk_") }.orEmpty() }
         if (apiKey.isBlank()) {
             respond("Add a Gemini API key in Settings so I can look at pictures.", isError = true)
             return
@@ -534,7 +585,7 @@ class FreakyAssistantController(
                 respond("I couldn't open that picture. Try another one.", isError = true)
                 return@startWork
             }
-            val answer = FreakyGeminiClient.askAboutImage(q, b64, apiKey, preferenceManager.getBackupAiKey())
+            val answer = FreakyGeminiClient.askAboutImage(q, b64, apiKey, backupKey.takeUnless { it.startsWith("gsk_") || it == apiKey }.orEmpty())
             if (answer == null) respond("I couldn't read that picture right now. Try again in a moment.", isError = true)
             else {
                 val (display, speech) = FreakyLanguage.split(answer)
@@ -643,21 +694,22 @@ class FreakyAssistantController(
      */
     private suspend fun confirmMidTask(question: String): Boolean {
         val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val (yes, no) = if (question.startsWith("Tap ")) "Tap it" to "Don't" else "Send" to "Don't send"
         onMain {
             pending = FreakyPendingChoice(
                 question = question,
                 isConfirmation = true,
                 choices = listOf(
-                    FreakyChoice("Send", action = FreakyChoiceAction.Resolve(answer, true), style = FreakyChoiceStyle.PRIMARY),
-                    FreakyChoice("Don't send", action = FreakyChoiceAction.Resolve(answer, false))
+                    FreakyChoice(yes, action = FreakyChoiceAction.Resolve(answer, true), style = FreakyChoiceStyle.PRIMARY),
+                    FreakyChoice(no, action = FreakyChoiceAction.Resolve(answer, false))
                 )
             )
-            FreakyAccessibilityService.instance?.showConfirmation(question, "Send", "Don't send") { ok ->
+            FreakyAccessibilityService.instance?.showConfirmation(question, yes, no) { ok ->
                 onMain {
                     if (pending?.question == question) {
                         speaker.stop()
                         cancelListening()
-                        appendMessage(isUser = true, text = if (ok) "Send" else "Don't send")
+                        appendMessage(isUser = true, text = if (ok) yes else no)
                         pending = null
                     }
                     answer.complete(ok)
@@ -687,9 +739,16 @@ class FreakyAssistantController(
             FreakyCommandType.DEVICE_INFO
         )
         if (informational) return message
-        val first = message.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { message }
-        val words = first.split(' ')
-        return if (words.size <= 14) first else words.take(14).joinToString(" ") + "."
+        return shortResult(message)
+    }
+
+    private suspend fun askForLocation(): Boolean {
+        val host = onNeedPermission ?: return false
+        if (isPhoneLocked()) return false // Android can't ask over the lock screen; the next question asks again
+        FreakyWeather.noteAsked(appContext)
+        val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        onMain { host(android.Manifest.permission.ACCESS_COARSE_LOCATION) { answer.complete(it) } }
+        return kotlinx.coroutines.withTimeoutOrNull(120_000L) { answer.await() } ?: false
     }
 
     fun release() {
@@ -697,6 +756,12 @@ class FreakyAssistantController(
         cancelListening()
         recognizer.destroy()
         speaker.shutdown()
+        onNeedUnlock = null
+        onNeedPermission = null
+        onExternalAction = null
+        // Only this screen's own Stop: another one may have started a task since.
+        if (islandStop != null && FreakyAccessibilityService.onStopTapped === islandStop) FreakyAccessibilityService.onStopTapped = null
+        islandStop = null
     }
 
     init {
@@ -719,6 +784,18 @@ class FreakyAssistantController(
     }
 }
 
+/** Whole sentences only, as many as stay short: half a sentence, or a lost "please check", misleads. */
+internal fun shortResult(message: String): String {
+    val sentences = message.trim().split(Regex("(?<=[.!?])\\s+"))
+    var result = sentences.first()
+    for (next in sentences.drop(1)) {
+        if ("$result $next".split(' ').size > 26) break
+        result = "$result $next"
+    }
+    val words = result.split(' ')
+    return if (words.size <= 45) result else words.take(45).joinToString(" ").trimEnd(',', ';', ':') + "…"
+}
+
 private val externalTypes = setOf(
     FreakyCommandType.OPEN_APP, FreakyCommandType.WEB_SEARCH, FreakyCommandType.YOUTUBE_SEARCH,
     FreakyCommandType.OPEN_SETTINGS, FreakyCommandType.QR_SCANNER, FreakyCommandType.EMAIL,
@@ -739,6 +816,10 @@ fun rememberFreakyController(resumeRecent: Boolean = false): FreakyAssistantCont
 
 }
 
+private val STOP_WORDS = Regex(
+    """^(?:please\s+)?(?:stop|cancel|niruthu|nirutthu|நிறுத்து)(?:\s+(?:it|this|task|the task|that|now|please|da))*[.!]*$""", RegexOption.IGNORE_CASE
+)
+
 /** Internal "Error: ..." codes become a sentence a person would say; raw JSON is never shown. */
 private fun friendlyError(text: String): String {
     if (!text.startsWith("Error", ignoreCase = true) && !text.contains("{")) return text
@@ -746,6 +827,7 @@ private fun friendlyError(text: String): String {
     return when {
         "invalid api key" in t || "api key required" in t || "no primary key" in t ->
             "My Gemini key isn't working. Check it in Settings."
+        "daily limit" in t -> "Today's free AI limit is used up. It comes back at ${FreakyLimits.resetTime()}. Simple commands like calls, alarms and opening apps still work."
         "rate limit" in t -> "I've hit the AI usage limit. Try again in a minute."
         "busy" in t || "unavailable" in t -> "The AI is busy right now. Try again in a moment."
         "network" in t -> "I can't reach the internet right now."

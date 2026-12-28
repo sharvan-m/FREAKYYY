@@ -25,15 +25,15 @@ val geminiApiKey = (localProps.getProperty("FREAKY_GEMINI_API_KEY") ?: "")
 android {
     namespace = "com.freaky.assistant"
     compileSdk {
-        version = release(37)
+        version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
         applicationId = "com.freaky.assistant"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "2.14"
+        versionCode = (findProperty("freakyCode") as String?)?.toInt() ?: 18
+        versionName = "3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
@@ -59,11 +59,14 @@ android {
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
-        // Optimised like release but signed with the debug key, so it updates an existing
-        // debug install in place (chats and settings kept) and runs as smoothly as release.
+        // Every build is signed with the release key when it is available, so a test build and a
+        // public update can replace each other in place (chats and settings kept).
+        debug {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
         create("personal") {
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }
     }
@@ -87,6 +90,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation("androidx.photopicker:photopicker-embedded-compose:1.0.0-beta01")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("com.alphacephei:vosk-android:0.3.75")
@@ -99,3 +103,10 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
+
+// The privacy policy on GitHub is the one shown inside the app.
+val privacyPage = tasks.register<Copy>("privacyPage") {
+    from(rootProject.file("PRIVACY.md")) { rename { "privacy.md" } }
+    into(layout.projectDirectory.dir("src/main/assets"))
+}
+tasks.named("preBuild") { dependsOn(privacyPage) }

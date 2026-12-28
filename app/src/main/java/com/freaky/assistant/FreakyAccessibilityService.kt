@@ -72,8 +72,21 @@ data class CapturedScreenImage(
     val widthPx: Int,
     val heightPx: Int,
     /** 16x16 brightness grid, to tell whether a screen without readable text has changed. */
-    val look: IntArray = IntArray(0)
+    val look: IntArray = IntArray(0),
+    /** 54x117 brightness grid, fine enough to notice one digit changing on a calculator. */
+    val detail: IntArray = IntArray(0)
 ) {
+    /** True when nothing worth noticing moved. The status bar and Freaky's island don't count. */
+    fun isSameAs(other: CapturedScreenImage?): Boolean {
+        if (other == null || detail.isEmpty() || detail.size != other.detail.size) return false
+        return (DETAIL_W * 6 until detail.size).count { kotlin.math.abs(detail[it] - other.detail[it]) > 24 } < 10
+    }
+
+    companion object {
+        const val DETAIL_W = 54
+        const val DETAIL_H = 117
+    }
+
     fun looksLike(other: CapturedScreenImage?): Boolean =
         other != null && look.isNotEmpty() && look.size == other.look.size &&
             look.indices.sumOf { kotlin.math.abs(look[it] - other.look[it]) } < look.size * 3
@@ -96,6 +109,19 @@ class FreakyAccessibilityService : AccessibilityService() {
         /** Whoever started the running task; called when Stop is tapped on the island. */
         @Volatile
         var onStopTapped: (() -> Unit)? = null
+
+        /**
+         * Android sometimes restarts the service while Device control stays on. Waits for it to come
+         * back; null when it is really switched off, or doesn't return in time.
+         */
+        internal suspend fun awaitReturn(context: android.content.Context, timeoutMs: Long = 5_000L): FreakyAccessibilityService? {
+            val until = android.os.SystemClock.uptimeMillis() + timeoutMs
+            while (instance == null) {
+                if (android.os.SystemClock.uptimeMillis() > until || !FreakySystemActions.isAccessibilityEnabled(context)) return null
+                kotlinx.coroutines.delay(150L)
+            }
+            return instance
+        }
 
         /** A finished task waits this long before the island goes, so the next one can take it over. */
         private const val HIDE_GRACE_MS = 260L
@@ -123,10 +149,13 @@ class FreakyAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        FreakySwitches.noteControl(this)
+        FreakyPayments.controlIsOn(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // State is queried on demand by FreakySystemActions and FreakyAutomationAgent.
+        // Everything else is read on demand; only a payment app coming to the front matters here.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) FreakyPayments.stepAside(this, event.packageName?.toString())
     }
 
     override fun onInterrupt() = Unit
@@ -241,12 +270,26 @@ class FreakyAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun stopFromIsland() {
+    internal fun stopFromIsland() {
         val stopTask = overlayStopAction
         val stopOwner = onStopTapped
         hideStatusOverlay(null)
         stopTask?.invoke()
         stopOwner?.invoke()
+    }
+
+    /** Really off for Android and other apps, not only inside Freaky. Only the user can switch it on again. */
+    fun switchOff() {
+        stopFromIsland()
+        FreakyPayments.switchedOffByUser(this)
+        switchOffQuietly()
+    }
+
+    /** A running task notices by itself that control is gone, and says why. */
+    internal fun switchOffQuietly() {
+        removeOverlayNow()
+        instance = null
+        disableSelf()
     }
 
     private fun removeWindow(view: View) {
@@ -317,21 +360,13 @@ class FreakyAccessibilityService : AccessibilityService() {
         val white = Color.WHITE
         val muted = Color.parseColor("#9AA4BF")
 
-        fun orbView(sizeDp: Int) = android.view.View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                gradientType = GradientDrawable.SWEEP_GRADIENT
-                colors = intArrayOf(
-                    Color.parseColor("#5CE1FF"), Color.parseColor("#3D8BFF"),
-                    Color.parseColor("#8E7CFF"), Color.parseColor("#FF7AD9"), Color.parseColor("#5CE1FF")
-                )
-            }
+        fun logoView(sizeDp: Int) = FreakyLogoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
 
         val root = android.widget.FrameLayout(this)
 
-        // ---------- Collapsed pill: [orb]  (camera)  [0:24] - the card, shrunk ----------
+        // ---------- Collapsed pill: [logo]  (camera)  [0:24] - the card, shrunk ----------
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -340,10 +375,10 @@ class FreakyAccessibilityService : AccessibilityService() {
                 intArrayOf(Color.BLACK, Color.BLACK, Color.parseColor("#14244A"))
             ).apply { cornerRadius = pillH / 2f }
         }
-        val pillOrb = orbView(21)
+        val pillLogo = logoView(23)
         pill.addView(android.widget.FrameLayout(this).apply {
             setPadding(dp(9), 0, 0, 0)
-            addView(pillOrb, android.widget.FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER_VERTICAL or Gravity.START))
+            addView(pillLogo, android.widget.FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER_VERTICAL or Gravity.START))
         }, LinearLayout.LayoutParams(pillSide, LinearLayout.LayoutParams.MATCH_PARENT))
         pill.addView(View(this), LinearLayout.LayoutParams(holeW, 1))
         val pillText = TextView(this).apply {
@@ -358,15 +393,6 @@ class FreakyAccessibilityService : AccessibilityService() {
             setPadding(0, 0, dp(13), 0)
         }
         pill.addView(pillText, LinearLayout.LayoutParams(pillSide, LinearLayout.LayoutParams.MATCH_PARENT))
-        val spin = android.animation.ObjectAnimator.ofFloat(pillOrb, View.ROTATION, 0f, 360f).apply {
-            duration = 2600L
-            repeatCount = android.animation.ValueAnimator.INFINITE
-            interpolator = android.view.animation.LinearInterpolator()
-        }
-        pillOrb.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) = spin.start()
-            override fun onViewDetachedFromWindow(v: View) = spin.cancel()
-        })
         // One fixed-size window holds everything; only the black shape inside it animates.
         val pillYAbs = (centerY - pillH / 2).coerceAtLeast(0)
         val winY = minOf(dp(6), pillYAbs)
@@ -413,7 +439,7 @@ class FreakyAccessibilityService : AccessibilityService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        head.addView(orbView(44))
+        head.addView(logoView(44))
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, dp(8), 0)
@@ -510,12 +536,13 @@ class FreakyAccessibilityService : AccessibilityService() {
         val stopSmall = TextView(this).apply {
             text = "Stop task"
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#FF7B80"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(white)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = GradientDrawable().apply { setColor(Color.parseColor("#E5484D")); cornerRadius = dpf(16f) }
             setOnClickListener { stopFromIsland() }
         }
-        confirm.addView(stopSmall, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(6) })
+        confirm.addView(stopSmall, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
         card.addView(confirm)
         root.addView(card, android.widget.FrameLayout.LayoutParams(cardW, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = cardTop
@@ -686,7 +713,6 @@ class FreakyAccessibilityService : AccessibilityService() {
             touchView.setOnClickListener(null)
             val wasOpen = expanded
             if (success != null) {
-                spin.cancel()
                 pillText.text = if (success) "\u2713" else "\u2715"
                 pillText.setTextColor(Color.parseColor(if (success) "#5BE8A5" else "#FF6B70"))
                 pillText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
@@ -706,6 +732,38 @@ class FreakyAccessibilityService : AccessibilityService() {
         overlayConfirmNo = no
         overlayStopButton = stopBtn
         mainHandler.post(ticker)
+    }
+
+    /** Freaky's mark for plain views: the F with a voice waveform inside a gradient ring. */
+    private class FreakyLogoView(context: android.content.Context) : View(context) {
+        private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE }
+        private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val mark = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D6F4FF") }
+        private val path = android.graphics.Path()
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val s = minOf(width, height).toFloat()
+            val c = s / 2f
+            val stroke = s * 0.075f
+            ring.strokeWidth = stroke
+            ring.shader = android.graphics.SweepGradient(
+                c, c,
+                intArrayOf(Color.parseColor("#5CE1FF"), Color.parseColor("#3D8BFF"), Color.parseColor("#8E7CFF"), Color.parseColor("#5CE1FF")), null
+            )
+            fill.color = Color.parseColor("#0B1230")
+            canvas.drawCircle(c, c, c - stroke / 2f, fill)
+            canvas.drawCircle(c, c, c - stroke / 2f, ring)
+            // Same shape as FreakyIcon.Logo, on its 48-unit grid.
+            val m = s * 0.66f
+            val o = (s - m) / 2f
+            fun x(v: Float) = o + (v - 30f) / 48f * m
+            path.reset()
+            path.addRoundRect(x(38f), x(34f), x(72f), x(42f), m / 12f, m / 12f, android.graphics.Path.Direction.CW)
+            path.addRoundRect(x(38f), x(34f), x(46f), x(74f), m / 12f, m / 12f, android.graphics.Path.Direction.CW)
+            canvas.drawPath(path, mark)
+            floatArrayOf(53f, 46f, 62f, 59f, 43f, 65f, 65f, 47f, 61f, 71f, 49f, 59f).toList().chunked(3).forEach { (cx, top, bottom) ->
+                canvas.drawRoundRect(x(cx - 2f), x(top), x(cx + 2f), x(bottom), m / 24f, m / 24f, mark)
+            }
+        }
     }
 
     /** Indeterminate progress: a soft highlight sweeping along a thin track. */
@@ -736,7 +794,12 @@ class FreakyAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun captureScreenState(maxElements: Int = 85): ScreenSnapshot {
+    /**
+     * With a [goal], more of the screen is read and the 85 most useful elements are described: a
+     * blind cut could leave out the very button the goal needs. Other callers get the first ones.
+     */
+    fun captureScreenState(limit: Int = 85, goal: String? = null): ScreenSnapshot {
+        val maxElements = if (goal != null) 170 else limit
         val roots = collectRootNodes()
         val elements = mutableListOf<UiElementNode>()
         val seenKeys = HashSet<String>()
@@ -767,7 +830,9 @@ class FreakyAccessibilityService : AccessibilityService() {
             if (elements.isEmpty()) {
                 appendLine("(No interactive or labeled elements visible)")
             } else {
-                for (el in elements) {
+                val (screenW, screenH) = fullScreenSize()
+                val chosen = if (goal == null) elements else usefulElements(elements, goal, activePackage, screenW, screenH)
+                for (el in chosen) {
                     val flags = buildList {
                         if (el.clickable) add("clickable")
                         if (el.editable) add("editable")
@@ -785,7 +850,8 @@ class FreakyAccessibilityService : AccessibilityService() {
                     if (el.label.isNotBlank()) append(" \"${el.label}\"")
                     if (shortId.isNotBlank()) append(" id=$shortId")
                     if (flags.isNotBlank()) append(" ($flags)")
-                    append(" @[${el.bounds.left},${el.bounds.top},${el.bounds.right},${el.bounds.bottom}]")
+                    if (goal != null) append(" @${el.bounds.centerX() * 1000 / screenW.coerceAtLeast(1)},${el.bounds.centerY() * 1000 / screenH.coerceAtLeast(1)}")
+                    else append(" @[${el.bounds.left},${el.bounds.top},${el.bounds.right},${el.bounds.bottom}]")
                     appendLine()
                 }
             }
@@ -795,11 +861,34 @@ class FreakyAccessibilityService : AccessibilityService() {
             packageName = activePackage,
             summary = summary.trim(),
             elements = elements,
-            signature = elements.filterNot { it.nodeInfo.packageName?.toString() == "com.android.systemui" }
+            signature = elements.take(85).filterNot { it.nodeInfo.packageName?.toString() == "com.android.systemui" }
                 .joinToString("|") { "${it.label.replace(CLOCK, "")}@${it.bounds.left},${it.bounds.top},${it.checked}" }
                 .hashCode()
         )
     }
+
+    private fun usefulElements(all: List<UiElementNode>, goal: String, app: String, w: Int, h: Int): List<UiElementNode> {
+        val words = goal.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length > 2 }.toSet()
+        val here = all.filter { el ->
+            el.bounds.right > 0 && el.bounds.bottom > 0 && el.bounds.left < w && el.bounds.top < h &&
+                (app == "com.android.systemui" || el.nodeInfo.packageName?.toString() != "com.android.systemui") &&
+                (el.label.isNotBlank() || el.clickable || el.editable || el.scrollable || el.checkable)
+        }
+        if (here.size <= 85) return here
+        fun score(el: UiElementNode): Int {
+            val label = el.label.lowercase()
+            return words.count { it in label } * 4 + (if (el.editable || el.checkable) 3 else 0) +
+                (if (el.clickable && label.isNotBlank()) 2 else 0) + (if (label.isNotBlank()) 1 else 0)
+        }
+        return here.sortedByDescending { score(it) }.take(85).sortedBy { it.index }
+    }
+
+    /** The same element on the screen as it is now, or null when it has gone or moved. */
+    fun findAgain(old: UiElementNode): UiElementNode? =
+        captureScreenState(170).elements.firstOrNull {
+            it.label == old.label && it.className == old.className && // a key shrinks a little while pressed
+                kotlin.math.abs(it.bounds.centerX() - old.bounds.centerX()) < 24 && kotlin.math.abs(it.bounds.centerY() - old.bounds.centerY()) < 24
+        }
 
     fun clickNode(element: UiElementNode): Boolean {
         return clickAccessibilityNode(element.nodeInfo, element.bounds)
@@ -1325,7 +1414,7 @@ class FreakyAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
 
         // On Android 14+ the app's own window is captured, so the island never has to blink off.
-        val windowShot = topFullScreenWindowId()?.let { id ->
+        val windowShot = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) null else topFullScreenWindowId()?.let { id ->
             requestScreenshot { callback -> takeScreenshotOfWindow(id, mainExecutor, callback) }
         }
         val (screenW, screenH) = fullScreenSize()
@@ -1380,7 +1469,15 @@ class FreakyAccessibilityService : AccessibilityService() {
                         (Color.red(c) + Color.green(c) + Color.blue(c)) / 3
                     }
                     if (tiny !== scaledBitmap) tiny.recycle()
-                    CapturedScreenImage(b64, origW, origH, look)
+                    val dw = CapturedScreenImage.DETAIL_W
+                    val dh = CapturedScreenImage.DETAIL_H
+                    val fine = Bitmap.createScaledBitmap(scaledBitmap, dw, dh, true)
+                    val detail = IntArray(dw * dh) { i ->
+                        val c = fine.getPixel(i % dw, i / dw)
+                        (Color.red(c) + Color.green(c) + Color.blue(c)) / 3
+                    }
+                    if (fine !== scaledBitmap) fine.recycle()
+                    CapturedScreenImage(b64, origW, origH, look, detail)
                 } finally {
                     scaledBitmap.recycle()
                 }

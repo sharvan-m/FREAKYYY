@@ -87,9 +87,7 @@ class FreakyWakeWordService : Service() {
                 )
 
         fun start(context: Context): Boolean {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
+            if (!FreakySystemActions.hasPermission(context, Manifest.permission.RECORD_AUDIO)) {
                 return false
             }
             if (!FreakyVoskModelManager.isModelReady(context)) {
@@ -259,9 +257,7 @@ class FreakyWakeWordService : Service() {
         if (!isRunning || isPausedForActiveMic || isDeviceLocked()) return
         if (shouldListen.getAndSet(true)) return
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!FreakySystemActions.hasPermission(this, Manifest.permission.RECORD_AUDIO)) {
             shouldListen.set(false)
             stopSelf()
             return

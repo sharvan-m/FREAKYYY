@@ -16,6 +16,9 @@ class FreakyPreferenceManager(context: Context) {
     )
 
     companion object {
+        private val unsaved = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val opened = java.util.concurrent.ConcurrentHashMap<String, String>()
+
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_BACKUP_AI_KEY = "backup_ai_api_key"
         private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
@@ -57,13 +60,16 @@ class FreakyPreferenceManager(context: Context) {
     }
 
     private fun readSecret(name: String): String {
+        unsaved[name]?.let { return it }
         val enc = preferences.getString("${name}_enc", null)
         if (!enc.isNullOrBlank()) {
+            // The secure hardware takes tens of milliseconds, so each stored value is opened once per run.
+            opened[enc]?.let { return it }
             return try {
                 val (iv, data) = enc.split(':').map { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
                 val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
                 c.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
-                String(c.doFinal(data), Charsets.UTF_8)
+                String(c.doFinal(data), Charsets.UTF_8).also { opened[enc] = it }
             } catch (_: Exception) { "" }
         }
         // Older versions stored keys in plain text: move them into encrypted storage once.
@@ -74,6 +80,7 @@ class FreakyPreferenceManager(context: Context) {
 
     private fun writeSecret(name: String, value: String) {
         val trimmed = value.trim()
+        unsaved.remove(name)
         if (trimmed.isEmpty()) {
             preferences.edit().remove(name).remove("${name}_enc").apply()
             return
@@ -85,9 +92,13 @@ class FreakyPreferenceManager(context: Context) {
                 android.util.Base64.encodeToString(c.doFinal(trimmed.toByteArray(Charsets.UTF_8)), android.util.Base64.NO_WRAP)
             preferences.edit().putString("${name}_enc", enc).remove(name).apply()
         } catch (_: Exception) {
-            preferences.edit().putString(name, trimmed).apply() // keystore unavailable: keep it working
+            // The secure storage is unavailable: the key works until Freaky closes, and is never written down readable.
+            unsaved[name] = trimmed
         }
     }
+
+    /** False when the phone could not store the key safely, so it is lost when Freaky closes. */
+    fun areKeysStored(): Boolean = unsaved.isEmpty()
 
     /** Returns the user-saved API key, falling back to local.properties BuildConfig if set. */
     fun getGeminiApiKey(): String = readSecret(KEY_GEMINI_API_KEY).ifBlank { BuildConfig.GEMINI_API_KEY.trim() }

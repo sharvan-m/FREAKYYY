@@ -89,10 +89,12 @@ import com.freaky.assistant.FreakyGeminiClient
 import com.freaky.assistant.FreakyNotificationListenerService
 import com.freaky.assistant.FreakyPreferenceManager
 import com.freaky.assistant.FreakyShizukuOffscreen
+import com.freaky.assistant.FreakySwitches
 import com.freaky.assistant.FreakySystemActions
 import com.freaky.assistant.FreakyVoices
 import com.freaky.assistant.FreakyVoskModelManager
 import com.freaky.assistant.FreakyWakeWordService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,11 +135,23 @@ fun FreakySettingsScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) refresh++ }
+        val observer = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) refresh++
+            if (e == Lifecycle.Event.ON_STOP) voices.stopPreview()
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh++ }
+
+    // Leaving the voices page silences the preview at once, before the page has slid away.
+    LaunchedEffect(page) { voices.stopPreview() }
+
+    // Read once per visit to the app, outside the pages: coming back from one must not repeat these checks.
+    val facts = remember(refresh) { SettingsFacts(context, preferenceManager) }
+    val apiKey = remember(prefVersion) { preferenceManager.getGeminiApiKey() }
+    val keyDraft = remember { KeyDraft() }
+    val backupDraft = remember { KeyDraft() }
 
     AuroraBackground(intensity = 0.6f) {
         MorphNavHost(
@@ -150,6 +164,8 @@ fun FreakySettingsScreen(
             val category = appCategories.firstOrNull { "app:${it.key}" == current }
             if (current.startsWith("voice:")) {
                 VoicePage(voices, tamil = current == "voice:ta", onBack = { page = ROOT })
+            } else if (current.startsWith("info:")) {
+                InfoPage(current.removePrefix("info:"), onBack = { page = ROOT })
             } else if (category != null) {
                 AppPickerPage(
                     category = category,
@@ -166,31 +182,6 @@ fun FreakySettingsScreen(
                     onBack = { page = ROOT }
                 )
             } else {
-                // ---- state read on every resume ----
-                val r = refresh
-                val accessibility = remember(r) { FreakySystemActions.isAccessibilityEnabled(context) }
-                val notifications = remember(r) { FreakyNotificationListenerService.hasNotificationAccess(context) }
-                val assistant = remember(r) { FreakySystemActions.isDefaultAssistant(context) }
-                val wakeOn = remember(r) { preferenceManager.isWakeWordEnabled() && FreakyWakeWordService.isRunning }
-                val contacts = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.READ_CONTACTS) && FreakySystemActions.hasPermission(context, Manifest.permission.WRITE_CONTACTS) }
-                val calls = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.CALL_PHONE) }
-                val mic = remember(r) { FreakySystemActions.hasPermission(context, Manifest.permission.RECORD_AUDIO) }
-                val bt = remember(r) {
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                        FreakySystemActions.hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
-                }
-                val writeSettings = remember(r) { FreakySystemActions.canWriteSystemSettings(context) }
-                val dnd = remember(r) { FreakySystemActions.hasDndAccess(context) }
-                val photoPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-                val photos = remember(r) { FreakySystemActions.hasPermission(context, photoPerm) }
-                val shizukuGranted = remember(r) { FreakyShizukuOffscreen.hasPermission() }
-                val shizukuRunning = remember(r) { FreakyShizukuOffscreen.isShizukuRunning() }
-                val shizukuInstalled = remember(r) { FreakyShizukuOffscreen.isShizukuInstalled(context) }
-                val apiKey = remember(prefVersion) { preferenceManager.getGeminiApiKey() }
-
-                val checks = listOf(accessibility, notifications, assistant, mic, contacts, calls, bt, writeSettings, dnd, photos)
-                val activeCount = checks.count { it }
-
                 fun visible(vararg terms: String) = query.isBlank() || terms.any { it.contains(query.trim(), true) }
 
                 Column(
@@ -209,39 +200,45 @@ fun FreakySettingsScreen(
                         Spacer(Modifier.width(14.dp))
                         Text("Settings", color = FreakyColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                     }
-                    Column(
+                    // Only the rows on screen are built, so opening this page and coming back to it stay light.
+                    LazyColumn(
                         Modifier
                             .weight(1f)
                             .widthIn(max = 760.dp)
                             .fillMaxWidth()
-                            .fadingEdges()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 18.dp)
+                            .fadingEdges(),
+                        contentPadding = PaddingValues(horizontal = 18.dp)
                     ) {
-                        Spacer(Modifier.height(16.dp))
-                        SearchField(query, { query = it }, "Search settings", Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(18.dp))
-
-                        if (query.isBlank()) {
-                            StatusHero(activeCount = activeCount, total = checks.size, aiReady = apiKey.isNotBlank(), assistant = assistant)
-                            Spacer(Modifier.height(22.dp))
+                        item(key = "search") {
+                            Column {
+                                Spacer(Modifier.height(16.dp))
+                                SearchField(query, { query = it }, "Search settings", Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(18.dp))
+                            }
                         }
 
+                        if (query.isBlank()) { item(key = "status") { Column {
+                            StatusHero(activeCount = facts.checks.count { it }, total = facts.checks.size, aiReady = apiKey.isNotBlank(), assistant = facts.assistant)
+                            Spacer(Modifier.height(22.dp))
+                        } } }
+
+                        item(key = "feedback") {
                         AnimatedVisibility(visible = feedback != null) {
                             Text(rememberLast(feedback).orEmpty(), color = FreakyColors.Ice, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
                         }
-
-                        if (visible("ai", "gemini", "key", "groq", "backup", "brain")) {
-                            SectionLabel("AI brain")
-                            SettingsGroup {
-                                ApiKeyRow(preferenceManager, prefVersion) { prefVersion++ }
-                                GroupDivider()
-                                BackupKeyRow(preferenceManager, prefVersion) { prefVersion++ }
-                            }
-                            Spacer(Modifier.height(22.dp))
                         }
 
-                        if (visible("language", "tamil", "thanglish", "english", "voice")) {
+                        if (visible("ai", "gemini", "key", "groq", "backup", "brain")) { item(key = "ai") { Column {
+                            SectionLabel("AI brain")
+                            SettingsGroup {
+                                ApiKeyRow(preferenceManager, prefVersion, keyDraft, scope) { prefVersion++ }
+                                GroupDivider()
+                                BackupKeyRow(preferenceManager, prefVersion, backupDraft) { prefVersion++ }
+                            }
+                            Spacer(Modifier.height(22.dp))
+                        } } }
+
+                        if (visible("language", "tamil", "thanglish", "english", "voice")) { item(key = "language") { Column {
                             SectionLabel("Language")
                             SettingsGroup {
                                 var mode by remember { mutableStateOf(com.freaky.assistant.FreakyLanguage.load(context)) }
@@ -266,30 +263,30 @@ fun FreakySettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(22.dp))
-                        }
+                        } } }
 
-                        if (visible("voice", "speak", "jarvis", "tamil")) {
+                        if (visible("voice", "speak", "jarvis", "tamil")) { item(key = "voice") { Column {
                             VoiceSection(voices) { page = it }
                             Spacer(Modifier.height(22.dp))
-                        }
+                        } } }
 
                         val showAssistant = visible("assistant", "power button", "default")
                         val showWake = visible("hey freaky", "wake word", "listen", "voice")
                         val showShizuku = visible("shizuku", "off-screen", "background", "automation")
-                        if (showAssistant || showWake || showShizuku) {
+                        if (showAssistant || showWake || showShizuku) { item(key = "assistant") { Column {
                             SectionLabel("Assistant")
                             SettingsGroup {
                                 if (showAssistant) {
                                     SettingsRow(
                                         icon = FreakyIcon.Logo,
                                         title = "Default assistant",
-                                        subtitle = if (assistant) "Long-press power opens Freaky" else "Use Freaky for the power button",
-                                        trailing = { StatusOrAction(assistant, "Set up") { if (!FreakySystemActions.openDefaultAssistantSettings(context)) feedback = "Couldn't open assistant settings on this phone." } }
+                                        subtitle = if (facts.assistant) "Long-press power opens Freaky" else "Use Freaky for the power button",
+                                        trailing = { StatusOrAction(facts.assistant, "Set up") { if (!FreakySystemActions.openDefaultAssistantSettings(context)) feedback = "Couldn't open assistant settings on this phone." } }
                                     )
                                 }
                                 if (showWake) {
                                     if (showAssistant) GroupDivider()
-                                    WakeWordRow(wakeOn = wakeOn, onToggle = { enable ->
+                                    WakeWordRow(wakeOn = facts.wakeOn, onToggle = { enable ->
                                         if (!enable) {
                                             FreakySystemActions.setWakeWordListening(context, false)
                                             refresh++
@@ -327,21 +324,21 @@ fun FreakySettingsScreen(
                                         icon = FreakyIcon.Bolt,
                                         title = "Background automation",
                                         subtitle = when {
-                                            shizukuGranted -> "Runs app tasks off-screen via Shizuku"
-                                            shizukuRunning -> "Shizuku is running - authorise Freaky"
-                                            shizukuInstalled -> "Start Shizuku to enable"
+                                            facts.shizukuGranted -> "Runs app tasks off-screen via Shizuku"
+                                            facts.shizukuRunning -> "Shizuku is running - authorise Freaky"
+                                            facts.shizukuInstalled -> "Start Shizuku to enable"
                                             else -> "Needs the Shizuku app"
                                         },
                                         trailing = {
                                             StatusOrAction(
-                                                shizukuGranted,
+                                                facts.shizukuGranted,
                                                 when {
-                                                    shizukuRunning -> "Authorise"
-                                                    shizukuInstalled -> "Open"
+                                                    facts.shizukuRunning -> "Authorise"
+                                                    facts.shizukuInstalled -> "Open"
                                                     else -> "Get"
                                                 }
                                             ) {
-                                                if (shizukuRunning) {
+                                                if (facts.shizukuRunning) {
                                                     FreakyShizukuOffscreen.requestPermission()
                                                     refresh++
                                                 } else {
@@ -353,43 +350,68 @@ fun FreakySettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(22.dp))
-                        }
+                        } } }
 
-                        data class Perm(val icon: FreakyIcon, val title: String, val sub: String, val on: Boolean, val keys: List<String>, val enable: () -> Unit)
+                        class Perm(val icon: FreakyIcon, val title: String, val sub: String, val key: String, val granted: Boolean, val keys: List<String>, val allow: () -> Unit)
                         val perms = listOf(
-                            Perm(FreakyIcon.Shield, "Device control", "Toggles, Wi-Fi name, QR, app automation", accessibility, listOf("accessibility", "device", "control"))
-                            { FreakySystemActions.openAccessibilitySettings(context) },
-                            Perm(FreakyIcon.Bell, "Notifications", "Read and reply to messages", notifications, listOf("notification", "message", "reply"))
+                            Perm(FreakyIcon.Bell, "Notifications", "Read and reply to messages", FreakySwitches.NOTIFICATIONS, facts.notificationsAllowed, listOf("notification", "message", "reply"))
                             { FreakyNotificationListenerService.openNotificationAccessSettings(context) },
-                            Perm(FreakyIcon.Mic, "Microphone", "Talk to Freaky", mic, listOf("mic", "microphone", "voice"))
+                            Perm(FreakyIcon.Mic, "Microphone", "Talk to Freaky", FreakySwitches.MICROPHONE, facts.allowed(Manifest.permission.RECORD_AUDIO), listOf("mic", "microphone", "voice"))
                             { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
-                            Perm(FreakyIcon.Search, "Contacts", "Call and text people by name", contacts, listOf("contacts", "call", "sms"))
+                            Perm(FreakyIcon.Search, "Contacts", "Call and text people by name", FreakySwitches.CONTACTS, facts.allowed(Manifest.permission.READ_CONTACTS) && facts.allowed(Manifest.permission.WRITE_CONTACTS), listOf("contacts", "call", "sms"))
                             { permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)) },
-                            Perm(FreakyIcon.Phone, "Phone calls", "Call directly instead of opening the dialer", calls, listOf("phone", "call", "dialer"))
+                            Perm(FreakyIcon.Phone, "Phone calls", "Call directly instead of opening the dialer", FreakySwitches.CALLS, facts.allowed(Manifest.permission.CALL_PHONE), listOf("phone", "call", "dialer"))
                             { permLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE)) },
-                            Perm(FreakyIcon.Bolt, "Bluetooth status", "Check what's connected", bt, listOf("bluetooth"))
+                            Perm(FreakyIcon.Bolt, "Bluetooth status", "Check what's connected", FreakySwitches.BLUETOOTH, Build.VERSION.SDK_INT < Build.VERSION_CODES.S || facts.allowed(Manifest.permission.BLUETOOTH_CONNECT), listOf("bluetooth"))
                             { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) permLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)) },
-                            Perm(FreakyIcon.Settings, "System settings", "Brightness and auto-rotate", writeSettings, listOf("system", "brightness", "rotate", "modify"))
+                            Perm(FreakyIcon.Settings, "System settings", "Brightness and auto-rotate", FreakySwitches.SYSTEM, facts.systemAllowed, listOf("system", "brightness", "rotate", "modify"))
                             { FreakySystemActions.openWriteSettingsPermission(context) },
-                            Perm(FreakyIcon.Bell, "Do Not Disturb", "DND and silent mode", dnd, listOf("dnd", "do not disturb", "silent"))
+                            Perm(FreakyIcon.Bell, "Do Not Disturb", "DND and silent mode", FreakySwitches.DND, facts.dndAllowed, listOf("dnd", "do not disturb", "silent"))
                             { FreakySystemActions.openNotificationPolicySettings(context) },
-                            Perm(FreakyIcon.Apps, "Photos", "Count and look at your images", photos, listOf("photos", "images", "gallery"))
-                            { permLauncher.launch(arrayOf(photoPerm)) }
+                            Perm(FreakyIcon.Apps, "Photos", "Count and look at your images", FreakySwitches.PHOTOS, facts.allowed(SettingsFacts.photoPermission), listOf("photos", "images", "gallery"))
+                            { permLauncher.launch(arrayOf(SettingsFacts.photoPermission)) },
+                            Perm(FreakyIcon.Search, "Location", "Weather where you are. Approximate only", FreakySwitches.LOCATION, facts.allowed(Manifest.permission.ACCESS_COARSE_LOCATION), listOf("location", "weather", "gps"))
+                            { permLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)) }
                         ).filter { p -> visible(p.title, p.sub, *p.keys.toTypedArray()) }
+                        val showControl = visible("Device control", "accessibility", "app automation", "payment", "bank")
 
-                        if (perms.isNotEmpty()) {
+                        if (perms.isNotEmpty() || showControl) { item(key = "permissions") { Column {
                             SectionLabel("Permissions")
                             SettingsGroup {
+                                if (showControl) {
+                                    val openControl = rememberControlOpener()
+                                    val had = facts.accessibility || facts.hadControl
+                                    SettingsRow(
+                                        FreakyIcon.Shield, "Device control",
+                                        if (had && !facts.accessibility) "Off. Switch it on yourself in Android's Accessibility page" else "Taps and types in apps for you",
+                                        trailing = {
+                                            if (!had) FreakyButton("Allow", FreakyButtonStyle.Primary, onClick = openControl)
+                                            else FreakySwitch(facts.accessibility) { on ->
+                                                if (on) openControl()
+                                                else { com.freaky.assistant.FreakyAccessibilityService.instance?.switchOff(); refresh++ }
+                                            }
+                                        }
+                                    )
+                                }
                                 perms.forEachIndexed { i, p ->
-                                    if (i > 0) GroupDivider()
-                                    SettingsRow(p.icon, p.title, p.sub, trailing = { StatusOrAction(p.on, "Allow", p.enable) })
+                                    if (i > 0 || showControl) GroupDivider()
+                                    val on = p.granted && p.key !in facts.switchedOff
+                                    SettingsRow(p.icon, p.title, if (p.granted && !on) "Off in Freaky" else p.sub, trailing = {
+                                        if (p.granted) FreakySwitch(on) { v -> FreakySwitches.set(context, p.key, v); refresh++ }
+                                        else FreakyButton("Allow", FreakyButtonStyle.Primary) { FreakySwitches.set(context, p.key, true); p.allow() }
+                                    })
                                 }
                             }
+                            Text(
+                                "Device control switches itself off when a payment app opens. Off here stops Freaky from using something; Android's own permission stays until you remove it.",
+                                color = FreakyColors.TextTertiary, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
+                            )
+                            FreakyButton("Open Android's app settings", FreakyButtonStyle.Secondary) { FreakySystemActions.openAppDetails(context) }
                             Spacer(Modifier.height(22.dp))
-                        }
+                        } } }
 
                         val cats = appCategories.filter { visible(it.label, "default apps", "apps") }
-                        if (cats.isNotEmpty()) {
+                        if (cats.isNotEmpty()) { item(key = "apps") { Column {
                             SectionLabel("Default apps")
                             SettingsGroup {
                                 cats.forEachIndexed { i, cat ->
@@ -419,26 +441,28 @@ fun FreakySettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(22.dp))
-                        }
+                        } } }
 
-                        if (query.isBlank()) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-                            ) {
-                                FreakyButton("Check for updates", FreakyButtonStyle.Secondary) {
-                                    runCatching {
-                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse("https://github.com/sharvan-m/FREAKYYY#download")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    }
-                                }
-                                FreakyButton("Privacy", FreakyButtonStyle.Secondary) {
-                                    runCatching {
-                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse("https://github.com/sharvan-m/FREAKYYY/blob/main/PRIVACY.md")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                        if (visible("update", "version", "new")) { item(key = "updates") { Column {
+                            SectionLabel("Updates")
+                            UpdateSection(refresh)
+                            Spacer(Modifier.height(22.dp))
+                        } } }
+
+                        if (visible("privacy", "terms", "licence", "license", "permissions", "delete", "data", "report", "problem", "help", "about", "contact")) { item(key = "about") { Column {
+                            SectionLabel("About and legal")
+                            SettingsGroup {
+                                infoPages.forEachIndexed { i, info ->
+                                    if (i > 0) GroupDivider()
+                                    Box(Modifier.fillMaxWidth().morphSource("row:info:${info.id}").pressable { page = "info:${info.id}" }) {
+                                        SettingsRow(info.icon, info.title, info.subtitle) { FreakyIconView(FreakyIcon.ChevronRight, FreakyColors.TextTertiary, 16.dp) }
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(22.dp))
+                        } } }
+
+                        if (query.isBlank()) { item(key = "footer") { Column {
                             Text(
                                 "Freaky v${com.freaky.assistant.BuildConfig.VERSION_NAME}",
                                 color = FreakyColors.TextTertiary,
@@ -459,12 +483,61 @@ fun FreakySettingsScreen(
                                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
-                        }
+                        } } }
                     }
                 }
             }
         }
     }
+}
+
+/** What the phone allows right now. Slow enough to ask that it is read once per visit, not once per page. */
+private class SettingsFacts(context: android.content.Context, prefs: FreakyPreferenceManager) {
+    private val granted = (listOf(
+        Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS, Manifest.permission.CALL_PHONE,
+        Manifest.permission.RECORD_AUDIO, Manifest.permission.ACCESS_COARSE_LOCATION, photoPermission
+    ) + listOfNotNull(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Manifest.permission.BLUETOOTH_CONNECT else null))
+        .filter { FreakySystemActions.isGranted(context, it) }.toSet()
+    fun allowed(permission: String) = permission in granted
+
+    val notificationsAllowed = FreakyNotificationListenerService.isGranted(context)
+    val systemAllowed = android.provider.Settings.System.canWrite(context)
+    val dndAllowed = context.getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted
+    val switchedOff = listOf(
+        FreakySwitches.NOTIFICATIONS, FreakySwitches.MICROPHONE, FreakySwitches.CONTACTS, FreakySwitches.CALLS,
+        FreakySwitches.BLUETOOTH, FreakySwitches.SYSTEM, FreakySwitches.DND, FreakySwitches.PHOTOS, FreakySwitches.LOCATION
+    ).filter { FreakySwitches.isOff(context, it) }.toSet()
+    val hadControl = FreakySwitches.hadControl(context)
+
+    val accessibility = FreakySystemActions.isAccessibilityEnabled(context)
+    val assistant = FreakySystemActions.isDefaultAssistant(context)
+    val wakeOn = prefs.isWakeWordEnabled() && FreakyWakeWordService.isRunning
+    val shizukuGranted = FreakyShizukuOffscreen.hasPermission()
+    val shizukuRunning = FreakyShizukuOffscreen.isShizukuRunning()
+    val shizukuInstalled = FreakyShizukuOffscreen.isShizukuInstalled(context)
+
+    val checks = listOf(
+        accessibility, FreakyNotificationListenerService.hasNotificationAccess(context), assistant,
+        FreakySystemActions.hasPermission(context, Manifest.permission.RECORD_AUDIO),
+        FreakySystemActions.hasPermission(context, Manifest.permission.READ_CONTACTS) && FreakySystemActions.hasPermission(context, Manifest.permission.WRITE_CONTACTS),
+        FreakySystemActions.hasPermission(context, Manifest.permission.CALL_PHONE),
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || FreakySystemActions.hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT),
+        FreakySystemActions.canWriteSystemSettings(context), FreakySystemActions.hasDndAccess(context), FreakySystemActions.hasPermission(context, photoPermission)
+    )
+
+    companion object {
+        val photoPermission =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES
+            else Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+}
+
+/** A key being typed. Kept outside its row, which goes away when it is scrolled off the screen. */
+internal class KeyDraft {
+    var expanded by mutableStateOf<Boolean?>(null)
+    var input by mutableStateOf("")
+    var note by mutableStateOf<Pair<String, Boolean>?>(null)
+    var busy by mutableStateOf(false)
 }
 
 @Composable
@@ -584,6 +657,53 @@ internal fun FreakySwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+/** Version, progress and the one permission Android wants before an app may update itself. */
+@Composable
+private fun UpdateSection(refresh: Int) {
+    val context = LocalContext.current
+    val u = com.freaky.assistant.FreakyUpdater
+    var auto by remember { mutableStateOf(u.isAutomatic(context)) }
+    val allowed = remember(refresh, u.phase) { u.isAllowed(context) }
+    LaunchedEffect(Unit) { u.checkInBackground(context) }
+    SettingsGroup {
+        val next = u.update
+        SettingsRow(
+            icon = FreakyIcon.Bolt,
+            title = if (next != null) "New update available" else "Freaky ${com.freaky.assistant.BuildConfig.VERSION_NAME}",
+            subtitle = when (u.phase) {
+                com.freaky.assistant.FreakyUpdater.Phase.Checking -> "Checking…"
+                com.freaky.assistant.FreakyUpdater.Phase.Downloading -> "Downloading ${u.percent}%"
+                com.freaky.assistant.FreakyUpdater.Phase.Installing -> "Installing…"
+                com.freaky.assistant.FreakyUpdater.Phase.Failed -> if (next != null) "The update didn't finish. Try again." else "Couldn't check. Try again."
+                com.freaky.assistant.FreakyUpdater.Phase.UpToDate -> "You have the newest version"
+                else -> if (next != null) "Version ${next.name}" else "Checks by itself"
+            },
+            trailing = {
+                val working = u.phase in setOf(
+                    com.freaky.assistant.FreakyUpdater.Phase.Checking, com.freaky.assistant.FreakyUpdater.Phase.Downloading, com.freaky.assistant.FreakyUpdater.Phase.Installing
+                )
+                if (next != null) FreakyButton("Update", FreakyButtonStyle.Primary, enabled = !working) { u.updateNow(context) }
+                else FreakyButton("Check", FreakyButtonStyle.Secondary, enabled = !working) { u.checkInBackground(context, force = true) }
+            }
+        )
+        GroupDivider()
+        SettingsRow(
+            icon = FreakyIcon.Check,
+            title = "Update automatically",
+            subtitle = when {
+                !auto -> "You choose when to update"
+                !allowed -> "Android needs your OK first"
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> "Your phone asks before each update"
+                else -> "Over Wi-Fi, while you're not using Freaky"
+            },
+            trailing = {
+                if (auto && !allowed) FreakyButton("Allow", FreakyButtonStyle.Primary) { u.askPermission(context) }
+                else FreakySwitch(auto) { on -> u.setAutomatic(context, on); auto = on }
+            }
+        )
+    }
+}
+
 @Composable
 private fun WakeWordRow(wakeOn: Boolean, onToggle: (Boolean) -> Unit) {
     SettingsRow(
@@ -595,18 +715,20 @@ private fun WakeWordRow(wakeOn: Boolean, onToggle: (Boolean) -> Unit) {
 }
 
 @Composable
-internal fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: () -> Unit) {
-    val scope = rememberCoroutineScope()
+internal fun ApiKeyRow(
+    prefs: FreakyPreferenceManager,
+    version: Int,
+    draft: KeyDraft = remember { KeyDraft() },
+    scope: CoroutineScope = rememberCoroutineScope(),
+    onChanged: () -> Unit
+) {
     val active = remember(version) { prefs.getGeminiApiKey() }
     val custom = remember(version) { prefs.hasCustomGeminiApiKey() }
-    var expanded by remember { mutableStateOf(active.isBlank()) }
-    var input by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val expanded = draft.expanded ?: active.isBlank()
 
     Column {
         Row(
-            Modifier.fillMaxWidth().pressable { expanded = !expanded }.padding(vertical = 13.dp),
+            Modifier.fillMaxWidth().pressable { draft.expanded = !expanded }.padding(vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(FreakyColors.Glass), contentAlignment = Alignment.Center) {
@@ -628,31 +750,37 @@ internal fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: 
         }
         AnimatedVisibility(visible = expanded, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             Column(Modifier.padding(start = 50.dp, bottom = 14.dp)) {
-                SecretField(input, { input = it; note = null }, "Paste key (AIza…)")
+                SecretField(draft.input, { draft.input = it; draft.note = null }, "Paste key (AIza…)")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "With a free key, Google may use what is sent to improve its products, and people may review it. Ages 18 and over.",
+                    color = FreakyColors.TextTertiary, fontSize = 12.sp, lineHeight = 16.sp
+                )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FreakyButton(if (busy) "Checking…" else "Verify & save", FreakyButtonStyle.Primary) {
-                        if (busy || input.isBlank()) return@FreakyButton
-                        busy = true
+                    FreakyButton(if (draft.busy) "Checking…" else "Verify & save", FreakyButtonStyle.Primary) {
+                        if (draft.busy || draft.input.isBlank()) return@FreakyButton
+                        draft.busy = true
+                        draft.expanded = true // stays open, so the result can be read
                         scope.launch {
-                            val (ok, msg) = FreakyGeminiClient.verifyApiKey(input.trim())
-                            busy = false
+                            val (ok, msg) = FreakyGeminiClient.verifyApiKey(draft.input.trim())
+                            draft.busy = false
                             if (ok) {
-                                prefs.setGeminiApiKey(input.trim())
-                                input = ""
+                                prefs.setGeminiApiKey(draft.input.trim())
+                                draft.input = ""
                                 onChanged()
                             }
-                            note = msg to !ok
+                            draft.note = (if (ok && !prefs.areKeysStored()) "Your phone's secure storage isn't working, so this key lasts only until Freaky closes." else msg) to !ok
                         }
                     }
                     if (active.isNotBlank()) {
                         FreakyButton("Test", FreakyButtonStyle.Secondary) {
-                            if (busy) return@FreakyButton
-                            busy = true
+                            if (draft.busy) return@FreakyButton
+                            draft.busy = true
                             scope.launch {
                                 val (ok, msg) = FreakyGeminiClient.verifyApiKey(active)
-                                busy = false
-                                note = msg to !ok
+                                draft.busy = false
+                                draft.note = msg to !ok
                             }
                         }
                     }
@@ -660,11 +788,11 @@ internal fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: 
                         FreakyButton("Remove", FreakyButtonStyle.Danger) {
                             prefs.clearGeminiApiKey()
                             onChanged()
-                            note = "Key removed." to false
+                            draft.note = "Key removed." to false
                         }
                     }
                 }
-                note?.let { (msg, err) ->
+                draft.note?.let { (msg, err) ->
                     Spacer(Modifier.height(8.dp))
                     Text(msg, color = if (err) FreakyColors.Danger else FreakyColors.Success, fontSize = 12.sp)
                 }
@@ -674,13 +802,12 @@ internal fun ApiKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: 
 }
 
 @Composable
-private fun BackupKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged: () -> Unit) {
+private fun BackupKeyRow(prefs: FreakyPreferenceManager, version: Int, draft: KeyDraft, onChanged: () -> Unit) {
     val active = remember(version) { prefs.getBackupAiKey() }
-    var expanded by remember { mutableStateOf(false) }
-    var input by remember { mutableStateOf("") }
+    val expanded = draft.expanded ?: false
     Column {
         Row(
-            Modifier.fillMaxWidth().pressable { expanded = !expanded }.padding(vertical = 13.dp),
+            Modifier.fillMaxWidth().pressable { draft.expanded = !expanded }.padding(vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(FreakyColors.Glass), contentAlignment = Alignment.Center) {
@@ -703,13 +830,13 @@ private fun BackupKeyRow(prefs: FreakyPreferenceManager, version: Int, onChanged
         }
         AnimatedVisibility(visible = expanded, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             Column(Modifier.padding(start = 50.dp, bottom = 14.dp)) {
-                SecretField(input, { input = it }, "Groq (gsk_…) or 2nd Gemini key")
+                SecretField(draft.input, { draft.input = it }, "Groq (gsk_…) or 2nd Gemini key")
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FreakyButton("Save", FreakyButtonStyle.Primary) {
-                        if (input.isBlank()) return@FreakyButton
-                        prefs.setBackupAiKey(input)
-                        input = ""
+                        if (draft.input.isBlank()) return@FreakyButton
+                        prefs.setBackupAiKey(draft.input)
+                        draft.input = ""
                         onChanged()
                     }
                     if (active.isNotBlank()) {
@@ -863,21 +990,33 @@ private fun PickerRow(app: FreakyApp, appManager: FreakyAppManager, selected: Bo
 private const val ROOT = "root"
 
 /** The phone's speech engine and the voices picked on it, shared by Settings and the voice page. */
-private class VoiceState(val speaker: com.freaky.assistant.FreakySpeaker) {
+private class VoiceState(context: android.content.Context) {
+    // Starting a speech engine is slow, so it waits until the page has finished opening.
+    private val lazySpeaker = lazy { com.freaky.assistant.FreakySpeaker(context) }
+    val speaker by lazySpeaker
+    fun close() { if (lazySpeaker.isInitialized()) speaker.shutdown() }
     var options by mutableStateOf<List<FreakyVoices.Option>>(emptyList())
     var loaded by mutableStateOf(false)
     var tamilMissing by mutableStateOf(false)
     var english by mutableStateOf<String?>(null)
     var tamil by mutableStateOf<String?>(null)
+    /** The voice being tried out; its button reads "Stop". */
+    var playing by mutableStateOf<String?>(null)
+    fun stopPreview() {
+        playing = null
+        if (lazySpeaker.isInitialized()) speaker.stop()
+    }
     fun chosen(ta: Boolean) = options.firstOrNull { it.tamil == ta && (if (ta) tamil else english) in listOf(it.voice.name, it.offline?.name) }
 }
 
 @Composable
 private fun rememberVoiceState(): VoiceState {
     val context = LocalContext.current
-    val state = remember { VoiceState(com.freaky.assistant.FreakySpeaker(context)) }
-    DisposableEffect(Unit) { onDispose { state.speaker.shutdown() } }
-    LaunchedEffect(Unit) {
+    val state = remember { VoiceState(context) }
+    DisposableEffect(Unit) { onDispose { state.close() } }
+    val settled = rememberPageSettled()
+    LaunchedEffect(settled) {
+        if (!settled) return@LaunchedEffect
         repeat(40) {
             val engine = state.speaker.engine
             if (engine != null) {
@@ -911,12 +1050,13 @@ private fun VoiceSection(state: VoiceState, onOpen: (String) -> Unit) {
     @Composable
     fun row(ta: Boolean) {
         val picked = state.chosen(ta)
+        val natural = if (ta) com.freaky.assistant.FreakyAiVoice.chosen(context) else null
         val pageId = if (ta) "voice:ta" else "voice:en"
         Box(Modifier.fillMaxWidth().morphSource("row:$pageId").pressable { onOpen(pageId) }) {
             SettingsRow(
                 icon = FreakyIcon.Mic,
-                title = if (ta) "Tamil voice" else "English voice",
-                subtitle = picked?.let { "${it.region} · ${it.label}" } ?: if (state.loaded) "Phone default" else "Loading…",
+                title = if (ta) "Tamil & Thanglish voice" else "English voice",
+                subtitle = natural?.let { "Natural · ${it.label}" } ?: picked?.let { "${it.region} · ${it.label}" } ?: if (state.loaded) "Phone default" else "Loading…",
                 trailing = { FreakyIconView(FreakyIcon.ChevronRight, FreakyColors.TextTertiary, 16.dp) }
             )
         }
@@ -950,7 +1090,9 @@ private fun VoiceSection(state: VoiceState, onOpen: (String) -> Unit) {
 @Composable
 private fun VoicePage(state: VoiceState, tamil: Boolean, onBack: () -> Unit) {
     val context = LocalContext.current
-    val selected = state.chosen(tamil)?.voice?.name
+    var natural by remember { mutableStateOf(if (tamil) com.freaky.assistant.FreakyAiVoice.chosen(context) else null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val selected = if (natural == null) state.chosen(tamil)?.voice?.name else null
     val groups = remember(state.options, tamil) { state.options.filter { it.tamil == tamil }.groupBy { it.region } }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding(),
@@ -963,7 +1105,7 @@ private fun VoicePage(state: VoiceState, tamil: Boolean, onBack: () -> Unit) {
             GlassIconButton(FreakyIcon.Back, "Back", onClick = onBack)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (tamil) "Tamil voice" else "English voice", color = FreakyColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(if (tamil) "Tamil & Thanglish voice" else "English voice", color = FreakyColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Text("Choose how Freaky sounds", color = FreakyColors.TextSecondary, fontSize = 12.sp)
             }
         }
@@ -972,29 +1114,72 @@ private fun VoicePage(state: VoiceState, tamil: Boolean, onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
         ) {
             Spacer(Modifier.height(22.dp))
+            if (tamil) {
+                val hello = "வணக்கம்! நான் Freaky. உங்களுக்கு என்ன help வேணும், சொல்லுங்க."
+                fun play(who: com.freaky.assistant.FreakyAiVoice.Speaker) {
+                    note = null
+                    if (state.playing == who.id) { state.stopPreview(); return }
+                    state.playing = who.id
+                    state.speaker.previewNatural(who, hello) { spoke ->
+                        state.playing = null
+                        if (!spoke) note = if (com.freaky.assistant.FreakyAiVoice.isUsedUp(context)) com.freaky.assistant.FreakyAiVoice.limitText()
+                        else "Couldn't reach the natural voice. Check your internet and Gemini key, or try again later."
+                    }
+                }
+                SectionLabel("Natural")
+                SettingsGroup {
+                    com.freaky.assistant.FreakyAiVoice.speakers.forEachIndexed { i, who ->
+                        if (i > 0) GroupDivider()
+                        VoiceRow(who.label, who.detail, natural?.id == who.id, state.playing == who.id, onPreview = { play(who) }, onSelect = {
+                            com.freaky.assistant.FreakyAiVoice.choose(context, who)
+                            natural = who
+                            if (state.playing != who.id) play(who)
+                        })
+                    }
+                }
+                AnimatedVisibility(visible = note != null) {
+                    Text(rememberLast(note).orEmpty(), color = FreakyColors.Ice, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, top = 8.dp))
+                }
+                if (note == null && com.freaky.assistant.FreakyAiVoice.isUsedUp(context)) {
+                    Text(com.freaky.assistant.FreakyAiVoice.limitText(), color = FreakyColors.Ice, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp))
+                }
+                Text(
+                    "Needs internet. A free Gemini key speaks about 20 replies a day this way; after that, the phone voice speaks.",
+                    color = FreakyColors.TextTertiary, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp)
+                )
+                Spacer(Modifier.height(22.dp))
+            }
             if (!state.loaded) {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { ThinkingDots() }
             } else if (groups.isEmpty()) {
                 Text("No voices found on this phone.", color = FreakyColors.TextSecondary, fontSize = 14.sp)
             }
+            fun play(opt: FreakyVoices.Option, line: String) {
+                state.playing = opt.voice.name
+                state.speaker.preview(opt.voice, line) { state.playing = null }
+            }
             groups.forEach { (region, voices) ->
-                SectionLabel(region)
+                SectionLabel(if (tamil) "Phone voices" else region)
                 SettingsGroup {
                     voices.forEachIndexed { i, opt ->
                         if (i > 0) GroupDivider()
                         VoiceRow(
-                            opt, opt.voice.name == selected,
+                            opt.label, opt.detail, opt.voice.name == selected, state.playing == opt.voice.name,
                             onPreview = {
-                                state.speaker.preview(
-                                    opt.voice,
+                                if (state.playing == opt.voice.name) state.stopPreview() else play(
+                                    opt,
                                     if (tamil) "வணக்கம், நான் Freaky. உங்களுக்கு என்ன உதவி வேணும்?"
                                     else "Hello, I'm Freaky. Everything is under control. How can I help you?"
                                 )
                             },
                             onSelect = {
                                 FreakyVoices.save(context, opt.voice, tamil)
+                                if (tamil) {
+                                    com.freaky.assistant.FreakyAiVoice.choose(context, null)
+                                    natural = null
+                                }
                                 if (tamil) state.tamil = opt.voice.name else state.english = opt.voice.name
-                                state.speaker.preview(opt.voice, if (tamil) "சரி, இந்த குரல் தான்." else "Voice selected.")
+                                play(opt, if (tamil) "சரி, இந்த குரல் தான்." else "Voice selected.")
                             }
                         )
                     }
@@ -1006,7 +1191,7 @@ private fun VoicePage(state: VoiceState, tamil: Boolean, onBack: () -> Unit) {
 }
 
 @Composable
-private fun VoiceRow(option: FreakyVoices.Option, selected: Boolean, onPreview: () -> Unit, onSelect: () -> Unit) {
+private fun VoiceRow(label: String, detail: String, selected: Boolean, playing: Boolean, onPreview: () -> Unit, onSelect: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().pressable(onClick = onSelect).padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1014,9 +1199,9 @@ private fun VoiceRow(option: FreakyVoices.Option, selected: Boolean, onPreview: 
         SelectDot(selected)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(option.label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(option.detail, color = FreakyColors.TextSecondary, fontSize = 12.sp)
+            Text(label, color = FreakyColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(detail, color = FreakyColors.TextSecondary, fontSize = 12.sp)
         }
-        FreakyButton("Play", FreakyButtonStyle.Secondary, onClick = onPreview)
+        FreakyButton(if (playing) "Stop" else "Play", if (playing) FreakyButtonStyle.Danger else FreakyButtonStyle.Secondary, onClick = onPreview)
     }
 }

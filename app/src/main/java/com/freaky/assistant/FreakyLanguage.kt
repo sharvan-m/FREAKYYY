@@ -47,6 +47,10 @@ object FreakyLanguage {
         else -> "en-IN"
     }
 
+    /** What the user said last, so Auto answers a Thanglish web question in Thanglish. */
+    @Volatile
+    var lastInput: String = ""
+
     val needsLocalizing: Boolean
         get() = current == Mode.TAMIL || current == Mode.THANGLISH
 
@@ -65,15 +69,15 @@ object FreakyLanguage {
     fun routingRule(userInput: String = ""): String = when (if (current == Mode.AUTO) detect(userInput) else current) {
         Mode.ENGLISH -> "LANGUAGE: write \"reply\" in clear English ONLY - even if earlier replies in this chat were Tamil or Thanglish. Do not add \"speech\"."
         Mode.TAMIL -> "LANGUAGE: write \"reply\" in natural, conversational Tamil (Tamil script) the way people in Tamil Nadu actually talk - not formal or translated-sounding. Also add \"speech\": the same reply in Tamil script."
-        Mode.THANGLISH -> "LANGUAGE: write \"reply\" in natural Thanglish (Tamil written in English letters, mixed with everyday English words, e.g. \"Sari da, alarm 6 mani ku vechiten\"). Also add \"speech\": exactly the same sentence written in Tamil script (keep English words as they are pronounced, in Tamil script) so a Tamil voice can read it naturally."
+        Mode.THANGLISH -> "LANGUAGE: write \"reply\" in natural Thanglish (Tamil written in English letters, mixed with everyday English words, e.g. \"Sari da, alarm 6 mani ku vechiten\"). Also add \"speech\": the same sentence in Tamil script as it is spoken in Tamil Nadu, with English words kept in English letters, so a Tamil voice can read it naturally."
         Mode.AUTO -> "LANGUAGE: reply in the same language and style the user wrote in (English, Tamil, or Thanglish). If your \"reply\" contains any Tamil (in Tamil or English letters), also add \"speech\": the same reply in Tamil script."
     }
 
     /** Rule appended to prose answers (web answers, summaries). */
-    fun proseRule(): String = when (current) {
+    fun proseRule(): String = when (if (current == Mode.AUTO) detect(lastInput) else current) {
         Mode.ENGLISH, Mode.AUTO -> ""
-        Mode.TAMIL -> "Answer in natural conversational Tamil (Tamil script). After the answer, on a new line write $SPEECH_MARKER followed by the same answer in Tamil script."
-        Mode.THANGLISH -> "Answer in natural Thanglish (Tamil in English letters mixed with everyday English). After the answer, on a new line write $SPEECH_MARKER followed by the same answer in Tamil script."
+        Mode.TAMIL -> "Answer in natural conversational Tamil (Tamil script). After the answer, on a new line write $SPEECH_MARKER followed by the same answer in Tamil script as it is spoken, with English words kept in English letters."
+        Mode.THANGLISH -> "Answer in natural Thanglish (Tamil in English letters mixed with everyday English; no Tamil letters in this part). Write numbers as digits. After the answer, on a new line write $SPEECH_MARKER followed by the same answer in Tamil script as it is spoken, with English words kept in English letters."
     }
 
     fun hasTamilScript(text: String): Boolean = text.any { it in '஀'..'௿' }

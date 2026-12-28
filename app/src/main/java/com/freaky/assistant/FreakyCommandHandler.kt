@@ -183,6 +183,7 @@ object FreakyCommandHandler {
         if (cleaned.isBlank()) {
             return unknown()
         }
+        FreakyGuard.refusedByCommand(cleaned)?.let { return FreakyCommand(FreakyCommandType.CHAT, reply = FreakyGuard.message(it)) }
 
         // "save the number I copied as Thambi", "screen timeout 2 minutes": before memory, which
         // would otherwise swallow "save ... as ..." and reply "Got it".
@@ -194,6 +195,8 @@ object FreakyCommandHandler {
         detectMemorySave(cleaned)?.let { return it }
         detectMemoryForget(cleaned)?.let { return it }
         detectDeviceInfo(cleaned)?.let { return it }
+        FreakyQuick.answer(cleaned)?.let { return it }
+        if (FreakyWeather.isHere(cleaned)) return FreakyCommand(FreakyCommandType.WEB_ANSWER, target = cleaned)
         detectMemoryRecall(cleaned)?.let { return it }
 
         // "open my account in whatsapp" -> the user's own "(You)" chat, not the app's home screen.
@@ -213,18 +216,20 @@ object FreakyCommandHandler {
         }
 
         // 1. Direct deterministic system & device controls
-        detectFlashlight(cleaned)?.let { return it }
-        detectQrScanner(cleaned)?.let { return it }
-        detectWifiInfo(cleaned)?.let { return it }
-        detectDnd(cleaned)?.let { return it }
-        detectDeviceToggle(cleaned)?.let { return it }
-        detectVolume(cleaned)?.let { return it }
-        detectRingerMode(cleaned)?.let { return it }
-        detectBrightness(cleaned)?.let { return it }
-        detectMedia(cleaned)?.let { return it }
-        detectScreenRecord(cleaned)?.let { return it }
-        detectGlobalAction(cleaned)?.let { return it }
-        detectOpenSettings(cleaned)?.let { return it }
+        if (!isAboutSomethingElse(cleaned)) {
+            detectFlashlight(cleaned)?.let { return it }
+            detectQrScanner(cleaned)?.let { return it }
+            detectWifiInfo(cleaned)?.let { return it }
+            detectDnd(cleaned)?.let { return it }
+            detectDeviceToggle(cleaned)?.let { return it }
+            detectVolume(cleaned)?.let { return it }
+            detectRingerMode(cleaned)?.let { return it }
+            detectBrightness(cleaned)?.let { return it }
+            detectMedia(cleaned)?.let { return it }
+            detectScreenRecord(cleaned)?.let { return it }
+            detectGlobalAction(cleaned)?.let { return it }
+            detectOpenSettings(cleaned)?.let { return it }
+        }
         detectTimer(cleaned)?.let { return it }
         detectAlarm(cleaned)?.let { return it }
         detectCall(cleaned)?.let { return it }
@@ -459,6 +464,7 @@ object FreakyCommandHandler {
         }
 
         // "is bluetooth on or off" asks; it must never switch anything.
+        if (Regex("""^(?:where|why|how|who|when)\b""").containsMatchIn(cleaned)) return null
         if (isStateQuestion(cleaned)) return FreakyCommand(FreakyCommandType.DEVICE_INFO, target = "state:$target")
 
         val enabled = when {
@@ -479,15 +485,27 @@ object FreakyCommandHandler {
         Regex("""\b(on|off|enabled|disabled|irukka|iruka|irukkaa)\b""").containsMatchIn(text.lowercase()) &&
             !Regex("""^\s*(?:why|how|which|what|when|where|who)\b""").containsMatchIn(text.lowercase())
 
+    /**
+     * "tell amma to turn off wifi", "remind me to turn on dnd", "search how to turn off the torch":
+     * the words are for someone else, for later or for a search, so this phone must not change now.
+     */
+    internal fun isAboutSomethingElse(cleaned: String): Boolean =
+        Regex("""^(?:send|text|message|msg|sms|whatsapp|email|mail|reply|tell|ask|inform|remind|search|google|write|type|note|draft|translate|say|don'?t|do not (?!disturb)|never)\b""")
+            .containsMatchIn(cleaned) ||
+            // Tamil "don't": "wifi off panna vendam", "call pannatha"
+            Regex("""\b(?:vendam|vendaam|venda|pannatha|pannathe|pannadha|pannadhe|pannaathe|panna koodathu)\b""").containsMatchIn(cleaned) ||
+            Regex("""\b(?:nu|endru|enru|appadinu)\s+(?:\w+\s+)?(?:sollu|solu|anuppu|anupu|message|msg|text)\b""").containsMatchIn(cleaned)
+
     internal fun isStateQuestion(cleaned: String): Boolean =
-        Regex("""^(?:is|are|was|were|do|does|did|has|have|am|what|whats|what's|which|why|how|when|where|who|tell me (?:if|whether|why|how)|check (?:if|whether))\b""")
+        Regex("""^(?:is|are|was|were|do(?! not disturb)|does|did|has|have|am|what|whats|what's|which|why|how|when|where|who|tell me (?:if|whether|why|how)|check (?:if|whether))\b""")
             .containsMatchIn(cleaned) ||
             Regex("""\b(?:on or off|off or on|or not)\b|\b(?:irukka|iruka|irukkaa)\b""").containsMatchIn(cleaned)
 
     private fun detectVolume(cleaned: String): FreakyCommand? {
         if (isStateQuestion(cleaned)) return null
         if (!cleaned.contains("volume") &&
-            !Regex("""^(mute|unmute)\b""").containsMatchIn(cleaned)
+            (!Regex("""^(mute|unmute)\b""").containsMatchIn(cleaned) ||
+                Regex("""'s\b|\b(group|chat|notifications?|whatsapp|instagram|telegram|contact|conversation)\b""").containsMatchIn(cleaned))
         ) {
             return null
         }
@@ -529,15 +547,18 @@ object FreakyCommandHandler {
 
     private fun detectRingerMode(cleaned: String): FreakyCommand? {
         if (isStateQuestion(cleaned)) return null
-        return when {
-            Regex("""\b(silent mode|phone silent|put phone on silent|set to silent)\b""").containsMatchIn(cleaned) ->
-                FreakyCommand(FreakyCommandType.RINGER_MODE, target = "silent")
-            Regex("""\b(vibrate mode|vibration mode|put phone on vibrate)\b""").containsMatchIn(cleaned) ->
-                FreakyCommand(FreakyCommandType.RINGER_MODE, target = "vibrate")
-            Regex("""\b(ring mode|normal sound|sound on)\b""").containsMatchIn(cleaned) ->
-                FreakyCommand(FreakyCommandType.RINGER_MODE, target = "normal")
-            else -> null
+        val quiet = when {
+            // "phone silent", "silent mode", "put my phone on silent", "make it silent"
+            Regex("""\bsilent mode\b|\bphone(?:a| ah)? silent\b|\b(?:on|to|in|into|from|off) silent\b|^(?:make|keep|put|set)\b.*\bsilent$""").containsMatchIn(cleaned) -> "silent"
+            Regex("""\bvibrat(?:e|ion) mode\b|\b(?:on|to|in|into|from|off) vibrat(?:e|ion)\b|^(?:make|keep|put|set)\b.*\bvibrate$""").containsMatchIn(cleaned) -> "vibrate"
+            Regex("""\b(ring mode|normal sound|sound on|normal mode)\b""").containsMatchIn(cleaned) -> "normal"
+            else -> return null
         }
+        // "silence the whatsapp group": one app or chat, not the whole phone.
+        if (Regex("""\b(group|chat|notifications?|whatsapp|instagram|telegram|alarm|call from)\b""").containsMatchIn(cleaned)) return null
+        val ends = quiet != "normal" &&
+            Regex("""\b(turn off|switch off|off|disable|stop|exit|remove|end|out of|from)\b""").containsMatchIn(cleaned)
+        return FreakyCommand(FreakyCommandType.RINGER_MODE, target = if (ends) "normal" else quiet)
     }
 
     private fun detectBrightness(cleaned: String): FreakyCommand? {
@@ -603,7 +624,7 @@ object FreakyCommandHandler {
         }
         if (!cleaned.contains("setting")) return null
         if (cleaned.contains(" and ") ||
-            Regex("""\b(search|find|look\s+up|look\s+for|change|check|wireless\s+debug|developer|private\s+dns|refresh\s+rate|usb\s+debug)\b""")
+            Regex("""\b(search|find|look\s+up|look\s+for|change|check|private\s+dns|refresh\s+rate)\b""")
                 .containsMatchIn(cleaned)
         ) {
             return null
@@ -617,7 +638,6 @@ object FreakyCommandHandler {
             cleaned.contains("battery") -> "battery"
             cleaned.contains("location") -> "location"
             cleaned.contains("nfc") -> "nfc"
-            cleaned.contains("accessibility") -> "accessibility"
             cleaned.contains("storage") -> "storage"
             cleaned.contains("security") || cleaned.contains("privacy") -> "security"
             cleaned.contains("app") -> "apps"
@@ -626,50 +646,62 @@ object FreakyCommandHandler {
         return FreakyCommand(FreakyCommandType.OPEN_SETTINGS, target = target)
     }
 
+    /** "stop the 10 minute timer", "delete my 6 am alarm", "my alarm didn't ring": never sets a new one. */
+    private fun isNotAskingToSet(cleaned: String): Boolean =
+        isStateQuestion(cleaned) || (isAboutSomethingElse(cleaned) && !cleaned.startsWith("remind me")) ||
+            Regex("""\b(cancel|delete|remove|clear|stop|off|disable|dismiss|snooze|pause|change|move|edit|reset|didn'?t|not|without|venam?a|vendam|vendaam)\b""")
+                .containsMatchIn(cleaned)
+
+    /** "1 hour 30 minutes", "1.5 hours", "half an hour" in seconds; null when no length is named. */
+    internal fun secondsIn(text: String): Int? {
+        val t = text.replace(Regex("""\bhalf an? hour\b"""), "30 minutes").replace(Regex("""\ban? (hour|minute)\b"""), "1 $1")
+        if (Regex("""\b(half|quarter)\b""").containsMatchIn(t)) return null // "an hour and a half": the AI reads that
+        var total = 0.0
+        Regex("""(\d+(?:\.\d+)?)\s*-?\s*(h|m|s)(?:ours?|rs?|in(?:ute)?s?|ec(?:ond)?s?)\b""").findAll(t).forEach {
+            total += it.groupValues[1].toDouble() * when (it.groupValues[2]) { "h" -> 3600; "m" -> 60; else -> 1 }
+        }
+        return total.toInt().takeIf { it > 0 && total < Int.MAX_VALUE }
+    }
+
     private fun detectTimer(cleaned: String): FreakyCommand? {
         if (!cleaned.contains("timer") && !cleaned.contains("countdown")) return null
-
-        val match = Regex("""(\d+)\s*(hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\b""")
-            .find(cleaned) ?: return null
-        val amount = match.groupValues[1].toIntOrNull() ?: return null
-        if (amount <= 0) return null
-
-        val unit = match.groupValues[2]
-        val seconds = when {
-            unit.startsWith("h") -> amount * 3600
-            unit.startsWith("m") -> amount * 60
-            else -> amount
-        }
-        return FreakyCommand(
-            type = FreakyCommandType.SET_TIMER,
-            durationSeconds = seconds,
-            message = "Freaky Timer"
-        )
+        if (isNotAskingToSet(cleaned)) return null
+        val seconds = secondsIn(cleaned) ?: return null
+        return FreakyCommand(type = FreakyCommandType.SET_TIMER, durationSeconds = seconds, message = "Freaky Timer")
     }
 
     private fun detectAlarm(cleaned: String): FreakyCommand? {
         if (!cleaned.contains("alarm") && !cleaned.contains("wake me")) return null
+        if (isNotAskingToSet(cleaned)) return null
+        val t = cleaned.replace(Regex("""\b([ap])\.?\s?m\b\.?"""), "$1m")
+        // Dates, repeats and "10 minutes before 6" are for the AI; a guess would ring at the wrong time.
+        if (Regex("""\b(half|quarter|past|before|earlier|early|every|daily|weekdays?|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|\d+(?:st|nd|rd|th)|(?:day after|next))\b""")
+                .containsMatchIn(t)) return null
+        // "wake me up in 20 minutes" is a length of time, not 8 pm.
+        secondsIn(t)?.let { return FreakyCommand(type = FreakyCommandType.SET_TIMER, durationSeconds = it, message = "Freaky Alarm") }
+        if (Regex("""\d\s*(?:nimish|nimidam|mani ?neram|days?|weeks?)""").containsMatchIn(t)) return null
 
-        val match = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""").find(cleaned) ?: return null
-        val rawHour = match.groupValues[1].toIntOrNull() ?: return null
+        val match = Regex("""\b(\d{1,2})(?:(?:\s?[:.]\s?|\s)(\d{2}))?\s*(am|pm)?\b""").findAll(t).toList().singleOrNull() ?: return null
+        val hour = match.groupValues[1].toInt()
         val minute = match.groupValues[2].toIntOrNull() ?: 0
-        val meridiem = match.groupValues[3]
-
         if (minute !in 0..59) return null
-        val hour24 = when {
-            meridiem == "pm" && rawHour in 1..11 -> rawHour + 12
-            meridiem == "am" && rawHour == 12 -> 0
-            meridiem.isBlank() && rawHour in 0..23 -> rawHour
-            meridiem.isNotBlank() && rawHour in 1..12 -> rawHour
-            else -> return null
+        fun says(words: String) = Regex("""\b(?:$words)\b""").containsMatchIn(t)
+        val meridiem = match.groupValues[3].ifBlank {
+            when {
+                hour !in 1..12 -> ""
+                says("morning|kaalai|kalai|kaalaila|kalaila|midnight") -> "am"
+                says("evening|afternoon|noon|maalai|malai|saayangalam|sayangalam|madhiyam") -> "pm"
+                says("night|tonight|iravu|rathiri|raathiri|nightu") -> if (hour in 6..11) "pm" else "am"
+                else -> ""
+            }
         }
-
-        return FreakyCommand(
-            type = FreakyCommandType.SET_ALARM,
-            hour = hour24,
-            minute = minute,
-            message = "Freaky Alarm"
-        )
+        val hour24 = when {
+            meridiem.isBlank() && hour in 0..23 -> hour
+            meridiem == "pm" && hour in 13..23 -> hour
+            meridiem.isBlank() || hour !in 1..12 -> return null
+            else -> hour % 12 + if (meridiem == "pm") 12 else 0
+        }
+        return FreakyCommand(type = FreakyCommandType.SET_ALARM, hour = hour24, minute = minute, message = "Freaky Alarm")
     }
 
     /** "open messages and tell me a summary of unread messages", "summarise my unread whatsapp chats" */
@@ -976,7 +1008,10 @@ object FreakyCommandHandler {
                 return memorySave(it.groupValues[1], it.groupValues[2])
             }
         Regex("""^(?:you\s+can\s+)?call\s+me\s+([a-z][a-z\s]{1,28})$""")
-            .find(cleaned)?.let {
+            .find(cleaned)?.takeUnless {
+                // "call me maybe song", "call me back later": not a name.
+                Regex("""\b(song|maybe|back|later|at|when|if|on|in|tomorrow|tonight|now|again|soon|after|before|from|once|using|via|please)\b""").containsMatchIn(it.groupValues[1])
+            }?.let {
                 return memorySave("name", it.groupValues[1])
             }
         Regex("""^(?:please\s+)?remember\s+(?:that\s+)?my\s+([a-z][a-z\s]{1,28}?)\s+(?:is|are)\s+(.+)$""")
@@ -1024,6 +1059,10 @@ object FreakyCommandHandler {
     internal fun detectDeviceInfo(cleaned: String): FreakyCommand? {
         val t = cleaned.trimEnd('.')
         fun info(what: String) = FreakyCommand(FreakyCommandType.DEVICE_INFO, target = what)
+        // Asked on its own or as "open settings and find how much RAM I have": no need to open anything.
+        if (Regex("""\b(?:how much|what(?:'?s| is)?|evlo|evvalavu|evalo)\b.*\bram\b|\bram\s+(?:size|evlo|evvalavu|evalo)\b""").containsMatchIn(t) &&
+            Regex("""\b(?:my|this|the)\s+(?:phone|mobile|device)|\b(?:do )?i have\b|\bphone\s*(?:la|le|oda)?\b""").containsMatchIn(t) &&
+            !Regex("""\b(free|used|using|usage|clear|clean|boost|need|buy|better|best|good|enough)\b""").containsMatchIn(t)) return info("ram")
         if (Regex("""\b(open|go to|turn|switch|set|enable|disable|saver|change|usage|health)\b""").containsMatchIn(t)) return null
         val asks = Regex("""^(?:what|whats|what's|how|tell me|check|show|is|which|do i|battery|my battery|storage)\b|\b(?:evlo|evvalavu|evalo|iruku|irukku|enna)\b""")
             .containsMatchIn(t)
@@ -1073,6 +1112,10 @@ object FreakyCommandHandler {
      * rather than the model's own memory, which is always some months stale.
      */
     private fun detectFactLookup(cleaned: String): FreakyCommand? {
+        // Harder maths needs thinking, not a web search.
+        if (Regex("""\d\s*(?:%|percent|squared|cubed|[x*×÷/+^-]\s*\d)|\b(?:square root|cube root|factorial|divided by|multiplied by)\b""").containsMatchIn(cleaned) &&
+            !Regex("""\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\b24/7\b|\b9/11\b""").containsMatchIn(cleaned)
+        ) return null
         // Questions about Freaky itself, or about the user, are not web lookups.
         if (Regex("""\b(your|yours|ur|you|yourself|freaky|my|me|i)\b""").containsMatchIn(cleaned)) {
             return null

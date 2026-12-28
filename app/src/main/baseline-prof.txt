@@ -1,0 +1,7 @@
+# Freaky's own screens are compiled at install, so the first open of a page is as smooth as the tenth.
+HSPLcom/freaky/assistant/ui/**->**(**)**
+HSPLcom/freaky/assistant/MainActivity*;->**(**)**
+SPLcom/freaky/assistant/FreakyAssistantController*;->**(**)**
+SPLcom/freaky/assistant/FreakyPreferenceManager;->**(**)**
+Lcom/freaky/assistant/ui/**;
+Lcom/freaky/assistant/MainActivity*;

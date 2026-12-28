@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +69,7 @@ import com.freaky.assistant.FreakyChoice
 import com.freaky.assistant.FreakyChoiceAction
 import com.freaky.assistant.FreakyChoiceStyle
 import com.freaky.assistant.FreakyPendingChoice
+import kotlinx.coroutines.flow.first
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -114,6 +116,22 @@ fun AuroraBackground(
     SharedAurora(modifier, intensity, content)
 }
 
+/** Whether someone is using Freaky right now; idle decoration rests a few seconds after the last touch. */
+internal object Awake {
+    private const val REST_AFTER_MS = 6_000L
+    private var lastTouch = 0L
+    val on = androidx.compose.runtime.mutableStateOf(true)
+
+    fun touch() {
+        lastTouch = android.os.SystemClock.uptimeMillis()
+        if (!on.value) on.value = true
+    }
+
+    fun rest() {
+        if (on.value && android.os.SystemClock.uptimeMillis() - lastTouch > REST_AFTER_MS) on.value = false
+    }
+}
+
 /** Set to true by a parent that draws one [SharedAurora] for all screens beneath it. */
 val LocalAuroraShared = androidx.compose.runtime.staticCompositionLocalOf { false }
 
@@ -123,18 +141,43 @@ fun SharedAurora(
     intensity: Float = 1f,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val t = rememberInfiniteTransition(label = "aurora")
-    // Kept as State and read only inside graphicsLayer, so no recomposition per frame.
-    val phase = t.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(26000, easing = LinearEasing)),
-        label = "auroraPhase"
-    )
+    // Moves while Freaky is being used, then eases to a stop: drawing forever on an untouched
+    // screen kept the processor busy for nothing. Read only inside graphicsLayer.
+    val phase = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        Awake.touch()
+        onPauseOrDispose { }
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            androidx.compose.runtime.snapshotFlow { Awake.on.value }.first { it }
+            // Animations are switched off on this phone: the glow stays still.
+            if (kotlin.coroutines.coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+            var last = 0L
+            var speed = 0f
+            while (Awake.on.value || speed > 0.02f) {
+                androidx.compose.runtime.withFrameNanos { now ->
+                    val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f)
+                    last = now
+                    Awake.rest()
+                    speed += ((if (Awake.on.value) 1f else 0f) - speed) * (dt * 1.6f).coerceAtMost(1f)
+                    if (pagesMoving.intValue == 0) phase.floatValue += dt * speed * (2 * Math.PI / 26).toFloat()
+                }
+            }
+        }
+    }
     Box(
         modifier
             .fillMaxSize()
             .background(FreakyColors.Night)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        Awake.touch()
+                    }
+                }
+            }
     ) {
         AuroraBlob(phase, FreakyColors.Blue, 0.22f * intensity, 0.15f, 0.12f) { p -> Offset(0.10f * cos(p), 0.05f * sin(p)) }
         AuroraBlob(phase, FreakyColors.Violet, 0.16f * intensity, 0.90f, 0.45f) { p -> Offset(0.08f * sin(p * 1.3f), 0.08f * cos(p)) }
@@ -419,19 +462,19 @@ fun GlassIconButton(
 @Composable
 fun ThinkingDots(color: Color = FreakyColors.Ice, modifier: Modifier = Modifier) {
     val t = rememberInfiniteTransition(label = "dots")
-    val phase by t.animateFloat(
+    val phase = t.animateFloat(
         0f, 1f,
         animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
         label = "dotsPhase"
     )
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { i ->
-            val local = ((phase - i * 0.18f) % 1f + 1f) % 1f
-            val lift = sin(local * Math.PI).toFloat().coerceAtLeast(0f)
             Box(
                 Modifier
                     .size(7.dp)
-                    .graphicsLayer {
+                    .graphicsLayer { // read here, so only the dots move and nothing is rebuilt
+                        val local = ((phase.value - i * 0.18f) % 1f + 1f) % 1f
+                        val lift = sin(local * Math.PI).toFloat().coerceAtLeast(0f)
                         translationY = -lift * 6f
                         alpha = 0.35f + 0.65f * lift
                     }
@@ -444,14 +487,13 @@ fun ThinkingDots(color: Color = FreakyColors.Ice, modifier: Modifier = Modifier)
 
 /** Subtle shimmering line used for "working..." progress text. */
 @Composable
-fun rememberShimmer(): Float {
+fun rememberShimmer(): androidx.compose.runtime.State<Float> {
     val t = rememberInfiniteTransition(label = "shimmer")
-    val v by t.animateFloat(
+    return t.animateFloat(
         0.55f, 1f,
         animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "shimmerAlpha"
     )
-    return v
 }
 
 /**

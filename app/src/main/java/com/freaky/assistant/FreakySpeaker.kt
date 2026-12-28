@@ -27,7 +27,20 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
     private val utteranceCounter = AtomicLong(0)
 
     private var isReady = false
-    private var pending: Pair<String, (() -> Unit)?>? = null
+    private var playback: FreakyAiVoice.Playback? = null
+    private var pending: Triple<String, Boolean, (() -> Unit)?>? = null
+    /** The phone has no working speech engine; the natural voice still works. */
+    private var engineFailed = false
+    private val audio = appContext.getSystemService(android.media.AudioManager::class.java)
+    /** Music gets quieter while Freaky talks; a call or another speaker silences Freaky. */
+    private val focus = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(
+            android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        )
+        .setOnAudioFocusChangeListener { change ->
+            if (change == android.media.AudioManager.AUDIOFOCUS_LOSS || change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stop()
+        }.build()
     private val doneCallbacks = mutableMapOf<String, () -> Unit>()
 
     /** True while Freaky is talking; the mic should not listen to its own voice. */
@@ -36,17 +49,28 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
         private set(value) {
             if (field != value) {
                 field = value
+                runCatching { if (value) audio.requestAudioFocus(focus) else audio.abandonAudioFocusRequest(focus) }
                 onSpeakingChanged?.let { cb -> mainHandler.post { cb(value) } }
             }
         }
+
+    /** Something the user should read once, such as why the voice suddenly sounds different. */
+    var onNotice: ((String) -> Unit)? = null
 
     /** Called on the main thread when speech starts or stops. */
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
 
     override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
-        val result = textToSpeech.setLanguage(Locale("en", "IN"))
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return
+        val usable = status == TextToSpeech.SUCCESS && listOf(Locale("en", "IN"), Locale.US, Locale.getDefault()).any {
+            runCatching { textToSpeech.setLanguage(it) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+        }
+        if (!usable) {
+            engineFailed = true
+            // Nothing can be read aloud, but whoever waits for the end of the sentence must go on.
+            pending?.third?.let { mainHandler.post(it) }
+            pending = null
+            return
+        }
         isReady = true
         reloadVoices()
         android.util.Log.d("FreakyVoice", "voices en=${englishVoice?.name} ta=${tamilVoice?.name} all=" +
@@ -66,9 +90,9 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
                 synchronized(doneCallbacks) { doneCallbacks.remove(utteranceId) }
             }
         })
-        pending?.let { (text, onDone) ->
+        pending?.let { (text, tamil, onDone) ->
             pending = null
-            speak(text, onDone)
+            speakWithPhone(text, tamil, onDone)
         }
     }
 
@@ -87,18 +111,46 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
             .replace(Regex("""\(?\+?\d[\d\s-]{7,}\d\)?"""), "") // don't read phone numbers aloud
             .replace(Regex("""\s+"""), " ")
             .trim()
-        if (!isReady) {
-            pending = message to onDone
-            return
-        }
         // Tamil script goes to the native Tamil voice so Tamil / Thanglish sound natural;
         // everything else uses Freaky's bold, clear English voice.
         val tamil = FreakyLanguage.hasTamilScript(spoken)
+        val natural = if (tamil) FreakyAiVoice.chosen(appContext) else null
+        if (natural != null) speakNatural(spoken, natural, onDone) else speakWithPhone(spoken.ifBlank { message }, tamil, onDone)
+    }
+
+    /** The natural online voice; the phone's own Tamil voice steps in when it can't speak. */
+    private fun speakNatural(text: String, who: FreakyAiVoice.Speaker, onDone: (() -> Unit)?) {
+        stop()
+        val mine = FreakyAiVoice.Playback()
+        playback = mine
+        Thread {
+            val spoke = FreakyAiVoice.speak(appContext, text, who, mine) { mainHandler.post { if (playback === mine) isSpeaking = true } }
+            mainHandler.post {
+                if (playback !== mine || mine.cancelled) return@post
+                playback = null
+                if (spoke) {
+                    isSpeaking = false
+                    onDone?.invoke()
+                } else {
+                    FreakyAiVoice.newLimitNotice(appContext)?.let { onNotice?.invoke(it) }
+                    speakWithPhone(text, true, onDone)
+                }
+            }
+        }.start()
+    }
+
+    private fun speakWithPhone(text: String, tamil: Boolean, onDone: (() -> Unit)?) {
+        playback?.cancel()
+        playback = null
+        if (!isReady) {
+            if (engineFailed) onDone?.let { mainHandler.post(it) } else pending = Triple(text, tamil, onDone)
+            return
+        }
         reloadVoices() // picks up a voice changed in Settings
         applyVoice(tamil)
         val id = "FREAKY_${utteranceCounter.incrementAndGet()}"
         if (onDone != null) synchronized(doneCallbacks) { doneCallbacks[id] = onDone }
-        val result = textToSpeech.speak(spoken.ifBlank { message }, TextToSpeech.QUEUE_FLUSH, null, id)
+        val result = textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
         if (result != TextToSpeech.SUCCESS && onDone != null) {
             synchronized(doneCallbacks) { doneCallbacks.remove(id) }
             mainHandler.post(onDone)
@@ -120,13 +172,33 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    /** Plays [text] with a specific voice (Settings preview). */
-    fun preview(voice: android.speech.tts.Voice, text: String) {
-        if (!isReady) return
+    /** Plays [text] with a specific voice (Settings preview). [onEnd] runs when it finished. */
+    fun preview(voice: android.speech.tts.Voice, text: String, onEnd: () -> Unit) {
+        stop()
+        if (!isReady) { onEnd(); return }
         textToSpeech.voice = voice
         textToSpeech.setPitch(if (voice.locale.language == "ta") 1.0f else 0.92f)
         textToSpeech.setSpeechRate(0.97f)
-        textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FREAKY_PREVIEW")
+        val id = "FREAKY_PREVIEW_${utteranceCounter.incrementAndGet()}"
+        synchronized(doneCallbacks) { doneCallbacks[id] = onEnd }
+        if (textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) finish(id)
+    }
+
+    /** Plays [text] with a natural voice. [onEnd] gets false when it couldn't be reached. */
+    fun previewNatural(who: FreakyAiVoice.Speaker, text: String, onEnd: (Boolean) -> Unit) {
+        stop()
+        val mine = FreakyAiVoice.Playback()
+        playback = mine
+        Thread {
+            val spoke = FreakyAiVoice.speak(appContext, text, who, mine) { mainHandler.post { if (playback === mine) isSpeaking = true } }
+            mainHandler.post {
+                if (playback === mine) {
+                    playback = null
+                    isSpeaking = false
+                    onEnd(spoke)
+                }
+            }
+        }.start()
     }
 
     private companion object {
@@ -135,13 +207,22 @@ class FreakySpeaker(context: Context) : TextToSpeech.OnInitListener {
 
     fun stop() {
         synchronized(doneCallbacks) { doneCallbacks.clear() }
+        pending = null
+        playback?.cancel()
+        playback = null
         isSpeaking = false
         textToSpeech.stop()
     }
 
     fun shutdown() {
         stop()
+        // Android keeps a closed engine for a while; without this it kept every closed screen too.
+        textToSpeech.setOnUtteranceProgressListener(null)
         textToSpeech.shutdown()
         isReady = false
+        pending = null
+        onNotice = null
+        onSpeakingChanged = null
+        synchronized(doneCallbacks) { doneCallbacks.clear() }
     }
 }

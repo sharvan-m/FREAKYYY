@@ -235,7 +235,7 @@ private fun PromiseStep() {
         StepTitle("How Freaky works", "A few honest things before you hand over the controls.")
         PromiseRow(FreakyIcon.Bolt, "It uses your apps like you do", "Freaky reads the screen and taps, types and scrolls to finish tasks.")
         PromiseRow(FreakyIcon.Shield, "It asks before anything risky", "Sending, paying, deleting and account changes always need your yes.")
-        PromiseRow(FreakyIcon.Key, "Your key stays on this phone", "The AI key is stored only in the app. No accounts, no tracking.")
+        PromiseRow(FreakyIcon.Key, "Your key stays on this phone", "The AI key is stored only in the app and used only with Google. No accounts, no tracking.")
         PromiseRow(FreakyIcon.Mic, "The wake word is offline", "\"Hey Freaky\" is detected on the phone. Speech is only sent after you wake it.")
         PromiseRow(FreakyIcon.Close, "It never types passwords", "PINs, passwords and lock screens are always yours to enter.")
     }
@@ -269,6 +269,7 @@ private fun PermissionsStep() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    val openControl = rememberControlOpener()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh++ }
     val r = refresh
     fun has(p: String) = FreakySystemActions.hasPermission(context, p)
@@ -289,7 +290,7 @@ private fun PermissionsStep() {
             })
             GroupDivider()
             SettingsRow(FreakyIcon.Shield, "Device control", "Lets Freaky tap and type in apps. Recommended", trailing = {
-                StatusOrAction(device, "Open") { FreakySystemActions.openAccessibilitySettings(context) }
+                StatusOrAction(device, "Open", openControl)
             })
             GroupDivider()
             SettingsRow(FreakyIcon.Phone, "Contacts and calls", "Call, text and save people by name", trailing = {
@@ -332,7 +333,7 @@ private fun BrainStep(prefs: FreakyPreferenceManager) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 28.dp)) {
         StepTitle(
             "Connect the brain",
-            "Freaky thinks with Google Gemini. Paste a free API key from Google AI Studio. Simple commands like Wi-Fi or alarms work without it."
+            "Freaky thinks with Google Gemini. Paste a free API key from Google AI Studio. Simple commands like Wi-Fi or alarms work without it.\n\nWith a free key, Google may use what is sent to improve its products, and people may review it. Don't share secrets in chats. Google allows Gemini keys only from age 18."
         )
         SettingsGroup { ApiKeyRow(prefs, version) { version++ } }
         Spacer(Modifier.height(14.dp))

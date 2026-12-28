@@ -56,6 +56,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        FreakyUpdater.useStarted()
+        FreakyUpdater.schedule(this)
+        FreakyUpdater.checkInBackground(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        FreakyUpdater.useEnded()
+        FreakyUpdater.onLeftApp(this)
+    }
+
     override fun onResume() {
         super.onResume()
         // Freaky is already open and listening on its own mic; no wake word needed.
@@ -106,7 +119,24 @@ private fun FreakyApp(
     val context = LocalContext.current
     val controller = rememberFreakyController(resumeRecent = true)
     val activity = context as? android.app.Activity
+    // The mic closes when Freaky leaves the screen, unless a task it runs opened another app.
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner, controller) {
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP && !controller.isThinking) controller.cancelListening()
+        }
+        owner.lifecycle.addObserver(watch)
+        onDispose { owner.lifecycle.removeObserver(watch) }
+    }
+    var permissionAnswer by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val askPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { allowed -> permissionAnswer?.invoke(allowed); permissionAnswer = null }
     LaunchedEffect(controller) {
+        controller.onNeedPermission = { permission, answer ->
+            permissionAnswer = answer
+            askPermission.launch(permission)
+        }
         controller.onNeedUnlock = {
             if (activity != null && android.os.Build.VERSION.SDK_INT >= 26) {
                 (activity.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)
@@ -179,7 +209,10 @@ private fun FreakyApp(
                     Screen.Home -> FreakyHomeScreen(
                         controller = controller,
                         onOpenHistory = { screen = Screen.History },
-                        onOpenSettings = { screen = Screen.Settings }
+                        onOpenSettings = {
+                            controller.stopSpeaking() // so it never talks over a voice preview
+                            screen = Screen.Settings
+                        }
                     )
                     Screen.History -> FreakyHistoryScreen(
                         conversations = history.orEmpty(),

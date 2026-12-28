@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest"><img src="https://img.shields.io/badge/version-2.14-8E7CFF?style=flat-square" alt="Version 2.14"></a>
+  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest"><img src="https://img.shields.io/badge/version-3.0-8E7CFF?style=flat-square" alt="Version 3.0"></a>
   <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"></a>
   <a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2"></a>
   <a href="https://developer.android.com/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose"></a>
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest/download/Freaky.apk"><b>⬇ Download APK (v2.14, 43 MB)</b></a>
+  <a href="https://github.com/sharvan-m/FREAKYYY/releases/latest/download/Freaky.apk"><b>⬇ Download APK (v3.0, 43 MB)</b></a>
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@ Freaky:  I found 3 contacts named Arun. Which one?
 
 ## Download
 
-**[Download Freaky v2.14 (APK, 43 MB)](https://github.com/sharvan-m/FREAKYYY/releases/latest/download/Freaky.apk)**
+**[Download Freaky v3.0 (APK, 43 MB)](https://github.com/sharvan-m/FREAKYYY/releases/latest/download/Freaky.apk)**
 
 One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- and 64-bit).
 
@@ -67,7 +67,7 @@ One APK for every Android phone running Android 8.0 or newer (ARM and x86, 32- a
 The APK is signed with the project's own release key and contains no API key; you paste your
 own free Gemini key during setup.
 
-SHA-256: `a48a6fc68973b9f9bb7b8b1ee3ebab8efdab5c10a552c9befc4a631a270547aa`
+SHA-256: `c6d588a9b27bb60df1063fe7b3abddb0542c58291e43286f9325a774b0b8e3db`
 
 ## Table of contents
 
@@ -94,9 +94,10 @@ SHA-256: `a48a6fc68973b9f9bb7b8b1ee3ebab8efdab5c10a552c9befc4a631a270547aa`
 | **Smart calling** | Several contacts with one name? Freaky lists them and listens for "the second one". |
 | **Chat summaries** | Unread WhatsApp and SMS conversations summarised in a sentence or two. |
 | **Device control** | Wi-Fi, Bluetooth, data, hotspot, airplane mode, flashlight, volume, brightness, DND, alarms, timers, screenshots, screen recording, system update check. |
-| **Live answers** | Current events come from web search, not stale model memory. |
+| **Live answers** | Current facts come from several independent live sources at once, not stale model memory. If one is down, the others answer. |
+| **Updates itself** | Freaky looks for new versions, installs them while you are not using it, or shows "New update available". |
 | **Memory** | Remembers facts you tell it ("my name is ...") across restarts. |
-| **Three languages** | English, Tamil and Thanglish, chosen per message, with a native Tamil voice and a deep English voice. |
+| **Three languages** | English, Tamil and Thanglish, chosen per message, with natural Tamil voices and a deep English voice. |
 | **Chat history** | Saved conversations with AI-written titles and search. |
 
 ## Getting started
@@ -194,6 +195,8 @@ app/src/main/java/com/freaky/assistant/
   sent only to the AI provider.
 - **Wake word is offline.** Speech is sent for recognition only after Freaky is woken.
 - **No silent sends.** Messages, payments, deletions and account changes always ask first.
+- **Approximate location only, and only for the weather.** Asked for the first time you need it, read
+  once per question, never kept. Naming a city works without it.
 - **No passwords.** Freaky never types passwords or PINs; lock screens are yours to unlock.
 - Freaky does not yet recognise *whose* voice it hears; anyone saying the wake word can use it.
 
@@ -201,6 +204,7 @@ See the full [privacy policy](PRIVACY.md).
 
 ## Roadmap
 
+- [x] An on/off switch for every permission, and tasks Freaky learns once and repeats faster
 - [x] Wake word, power-button overlay, Dynamic Island progress
 - [x] Route memory and replay
 - [x] English, Tamil and Thanglish
@@ -213,8 +217,13 @@ See the full [privacy policy](PRIVACY.md).
 
 **Does it need root?** No. It uses the Accessibility service and standard Android APIs.
 
-**Why does Device Control turn off after updating?** Android disables accessibility services of
-sideloaded apps on reinstall. Turn it back on in Accessibility settings.
+**Why did Device control turn off?** Some phones, such as vivo, switch it off themselves. Only you can
+switch it on again, in Android's Accessibility settings. Freaky never opens or changes Accessibility,
+Developer options or similar safety settings during a task.
+
+**Bank or payment app not working?** Some of them refuse to run while any app like Freaky has
+Accessibility access. Freaky switches Device control off by itself when one opens. Android lets only you
+switch it on again: open Freaky and tap Turn on. If the app still complains, close it from recent apps first.
 
 **Can it be a real system island?** No. Only system apps can draw inside the status bar, so
 Freaky draws a compact pill around the camera instead.

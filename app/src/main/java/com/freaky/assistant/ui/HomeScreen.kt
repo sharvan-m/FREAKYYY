@@ -9,11 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -80,6 +76,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -139,6 +136,15 @@ fun FreakyHomeScreen(
 
     val context = androidx.compose.ui.platform.LocalContext.current
     var pendingImage by remember { mutableStateOf<android.net.Uri?>(null) }
+    val openControl = rememberControlOpener()
+    var gallery by remember { mutableStateOf(false) }
+    // Sideways or in split screen there is no room for it under the message box.
+    val galleryFits = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 600
+    LaunchedEffect(galleryFits) { if (!galleryFits) gallery = false }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { gallery = false }
+    LaunchedEffect(controller.isThinking, controller.isListening) { if (controller.isThinking || controller.isListening) gallery = false }
+    BackHandler(enabled = gallery) { gallery = false }
+    LaunchedEffect(inputFocused) { if (inputFocused) gallery = false } // the keyboard takes its place
     var toast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(1400); toast = null } }
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -151,10 +157,18 @@ fun FreakyHomeScreen(
         }
     }
 
+    fun pickOutside() = picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+
     fun send() {
         val text = inputText.trim()
         val image = pendingImage
-        if ((text.isBlank() && image == null) || controller.isThinking) return
+        if (text.isBlank() && image == null) return
+        if (controller.isThinking && controller.pending == null) {
+            // Keeps what was typed; "stop" still works, and anything else gets a hint.
+            if (image == null) { controller.submit(text); if (!controller.isThinking) inputText = "" } else controller.submitImage(text, image)
+            return
+        }
+        gallery = false
         inputText = ""
         pendingImage = null
         focusManager.clearFocus()
@@ -217,8 +231,8 @@ fun FreakyHomeScreen(
                     inputText = ""
                     controller.newConversation()
                 },
-                onHistory = onOpenHistory,
-                onSettings = onOpenSettings
+                onHistory = { gallery = false; onOpenHistory() },
+                onSettings = { gallery = false; onOpenSettings() }
             )
 
             AnimatedVisibility(
@@ -312,7 +326,7 @@ fun FreakyHomeScreen(
                     owner.lifecycle.addObserver(obs)
                     onDispose { owner.lifecycle.removeObserver(obs) }
                 }
-                AnimatedVisibility(visible = !deviceControlOn && com.freaky.assistant.FreakyPreferenceManager(context).isOnboarded()) {
+                AnimatedVisibility(visible = !deviceControlOn && !com.freaky.assistant.FreakyPayments.isOffByUser(context) && com.freaky.assistant.FreakyPreferenceManager(context).isOnboarded()) {
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(18.dp))
                             .background(FreakyColors.Warning.copy(alpha = 0.10f))
@@ -320,11 +334,35 @@ fun FreakyHomeScreen(
                             .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Device control is off, so I can't tap in apps.", color = FreakyColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            com.freaky.assistant.FreakyPayments.offFor(context)?.let { "Device control is off because you used $it." } ?: "Device control is off, so I can't tap in apps.", color = FreakyColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
                         Spacer(Modifier.width(8.dp))
-                        FreakyButton("Turn on", FreakyButtonStyle.Primary) {
-                            com.freaky.assistant.FreakySystemActions.openAccessibilitySettings(context)
+                        FreakyButton("Turn on", FreakyButtonStyle.Primary, onClick = openControl)
+                    }
+                }
+                val updater = com.freaky.assistant.FreakyUpdater
+                val newer = updater.update
+                AnimatedVisibility(visible = newer != null && !controller.isThinking) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(18.dp)).background(FreakyColors.Glass)
+                            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val working = updater.phase == com.freaky.assistant.FreakyUpdater.Phase.Downloading || updater.phase == com.freaky.assistant.FreakyUpdater.Phase.Installing
+                        Column(Modifier.weight(1f)) {
+                            Text("New update available", color = FreakyColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                when (updater.phase) {
+                                    com.freaky.assistant.FreakyUpdater.Phase.Downloading -> "Downloading ${updater.percent}%"
+                                    com.freaky.assistant.FreakyUpdater.Phase.Installing -> "Installing. Freaky will close for a moment."
+                                    com.freaky.assistant.FreakyUpdater.Phase.Failed -> "That didn't finish. Try again."
+                                    else -> "Freaky ${rememberLast(newer)?.name.orEmpty()}"
+                                },
+                                color = FreakyColors.TextSecondary, fontSize = 12.sp
+                            )
                         }
+                        Spacer(Modifier.width(8.dp))
+                        FreakyButton("Update", FreakyButtonStyle.Primary, enabled = !working) { updater.updateNow(context) }
                     }
                 }
                 AnimatedVisibility(visible = pendingImage != null) {
@@ -345,7 +383,9 @@ fun FreakyHomeScreen(
                 FreakyInputBar(
                     hasAttachment = pendingImage != null,
                     onAttach = {
-                        picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        if (gallery) gallery = false
+                        else if (galleryFits && hasBuiltInGallery()) { focusManager.clearFocus(); gallery = true }
+                        else pickOutside()
                     },
                     text = inputText,
                     onTextChange = { inputText = it },
@@ -360,6 +400,18 @@ fun FreakyHomeScreen(
                     }
                 )
                 Spacer(Modifier.height(12.dp))
+                // The pictures are drawn by Android on a surface of their own, which can't fade or shrink.
+                // So the room opens first and then the pictures appear; on closing they leave first.
+                val room by androidx.compose.animation.core.animateDpAsState(if (gallery) GALLERY_HEIGHT + 12.dp else 0.dp, androidx.compose.animation.core.tween(240), label = "gallery")
+                Box(Modifier.fillMaxWidth().height(room)) {
+                    if (gallery && room >= GALLERY_HEIGHT && android.os.Build.VERSION.SDK_INT >= 34 && hasBuiltInGallery()) {
+                        GalleryPanel(
+                            onPicked = { pendingImage = it; gallery = false },
+                            onFailed = { if (gallery) { gallery = false; pickOutside() } },
+                            onClose = { gallery = false }
+                        )
+                    }
+                }
             }
         }
     }
@@ -431,7 +483,7 @@ private fun EmptyState(typing: Boolean, onSuggestion: (String) -> Unit) {
         if (typing) 0f else 1f, tween(if (typing) 90 else 220), label = "chipsAlpha"
     )
     Column(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -458,7 +510,12 @@ private fun EmptyState(typing: Boolean, onSuggestion: (String) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             suggestions.chunked(2).forEachIndexed { row, pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                // With large text the second one moves to its own line instead of being squeezed.
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(bottom = 10.dp)
+                ) {
                     pair.forEachIndexed { col, s ->
                         val chipState = remember { MutableTransitionState(!firstShow).apply { targetState = true } }
                         AnimatedVisibility(
@@ -633,13 +690,10 @@ fun MessageBubble(message: FreakyChatMessage, onAction: ((MessageAction) -> Unit
 }
 
 @Composable
-fun AssistantMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 28.dp, spinning: Boolean = false) {
-    val t = rememberInfiniteTransition(label = "mark")
-    val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(2600)), label = "markSpin")
+fun AssistantMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 28.dp) {
     Box(
         modifier
             .size(size)
-            .graphicsLayer { if (spinning) rotationZ = angle }
             .clip(CircleShape)
             .background(Brush.sweepGradient(listOf(FreakyColors.Cyan, FreakyColors.Blue, FreakyColors.Violet, FreakyColors.Cyan))),
         contentAlignment = Alignment.Center
@@ -662,7 +716,7 @@ private fun LiveTranscriptBubble(text: String) {
                 .background(FreakyColors.Blue.copy(alpha = 0.12f))
                 .padding(horizontal = 16.dp, vertical = 11.dp)
         ) {
-            Text(text, color = FreakyColors.Ice.copy(alpha = shimmer), fontSize = 15.sp, lineHeight = 21.sp)
+            Text(text, Modifier.graphicsLayer { alpha = shimmer.value }, color = FreakyColors.Ice, fontSize = 15.sp, lineHeight = 21.sp)
         }
     }
 }
@@ -671,7 +725,7 @@ private fun LiveTranscriptBubble(text: String) {
 private fun ThinkingCard(progress: String, steps: List<String>, onStop: () -> Unit) {
     val shimmer = rememberShimmer()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        AssistantMark(Modifier.padding(top = 2.dp), spinning = true)
+        AssistantMark(Modifier.padding(top = 2.dp))
         Spacer(Modifier.width(10.dp))
         Column(
             Modifier
@@ -687,11 +741,11 @@ private fun ThinkingCard(progress: String, steps: List<String>, onStop: () -> Un
                 Spacer(Modifier.width(12.dp))
                 Text(
                     progress.substringAfter(": ", progress),
-                    color = FreakyColors.TextSecondary.copy(alpha = shimmer),
+                    color = FreakyColors.TextSecondary,
                     fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).graphicsLayer { alpha = shimmer.value }
                 )
                 Spacer(Modifier.width(8.dp))
                 FreakyButton("Stop", FreakyButtonStyle.Danger, onClick = onStop)
@@ -739,9 +793,6 @@ fun FreakyInputBar(
     onAttach: (() -> Unit)? = null,
     hasAttachment: Boolean = false
 ) {
-    val t = rememberInfiniteTransition(label = "inputBar")
-    val idlePulse by t.animateFloat(0.94f, 1.06f, infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "idle")
-    val wave by t.animateFloat(0.65f, 1.38f, infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wave")
     val ice = FreakyColors.Ice
     val blue = Color(0xFF238CFF)
 
@@ -816,32 +867,51 @@ fun FreakyInputBar(
                 .background(if (isListening) Color(0x55FF5A5A) else Color.White.copy(alpha = 0.07f))
                 .border(1.dp, if (isListening) Color(0xFFFF8A8A) else Color.Transparent, CircleShape)
                 .semantics { contentDescription = if (isListening) "Stop voice input" else "Speak command" }
-                .clickable(enabled = !isThinking || isListening, onClick = onMic),
+                .clickable(onClick = onMic),
             contentAlignment = Alignment.Center
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp), verticalAlignment = Alignment.CenterVertically) {
-                val heights = if (isListening) listOf(10, 20, 14, 24, 12) else listOf(9, 16, 22, 14, 10)
-                heights.forEachIndexed { idx, h ->
-                    val factor = if (isListening) {
-                        val base = if (idx % 2 == 1) (2.05f - wave) else wave
-                        base * (0.75f + micLevel * 0.9f)
-                    } else {
-                        idlePulse
-                    }
-                    Box(
-                        Modifier
-                            .width(2.8.dp)
-                            .height((h * factor).coerceIn(5f, 28f).dp)
-                            .clip(CircleShape)
-                            .background(if (isListening) Color.White else ice)
-                    )
-                }
-            }
+            VoiceBars(isListening, { micLevel }, if (isListening) Color.White else ice)
         }
         Spacer(Modifier.width(6.dp))
-        SendButton(enabled = !isThinking && (text.isNotBlank() || hasAttachment), onClick = onSend)
+        SendButton(enabled = text.isNotBlank() || hasAttachment, onClick = onSend)
     }
 }
+
+/** The five bars on the voice button. Drawn, not laid out, and still while nobody uses Freaky. */
+@Composable
+private fun VoiceBars(listening: Boolean, level: () -> Float, color: Color) {
+    val size = remember { androidx.compose.animation.core.Animatable(1f) }
+    val awake = Awake.on.value
+    LaunchedEffect(listening, awake) {
+        val still = kotlin.coroutines.coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor == 0f
+        val (low, high, time) = if (listening) Triple(0.65f, 1.38f, 420) else Triple(0.94f, 1.06f, 2400)
+        if (still || (!listening && !awake)) {
+            size.animateTo(1f, tween(700, easing = FastOutSlowInEasing))
+        } else {
+            while (true) {
+                size.animateTo(high, tween(time, easing = FastOutSlowInEasing))
+                size.animateTo(low, tween(time, easing = FastOutSlowInEasing))
+            }
+        }
+    }
+    androidx.compose.foundation.Canvas(Modifier.size(24.dp, 28.dp)) {
+        val heights = if (listening) VOICE_BARS else IDLE_BARS
+        val w = 2.8.dp.toPx()
+        heights.forEachIndexed { i, h ->
+            val factor = if (listening) (if (i % 2 == 1) 2.05f - size.value else size.value) * (0.75f + level() * 0.9f) else size.value
+            val tall = (h * factor).coerceIn(5f, 28f).dp.toPx()
+            drawRoundRect(
+                color,
+                topLeft = androidx.compose.ui.geometry.Offset(i * (w + 2.5.dp.toPx()), (this.size.height - tall) / 2f),
+                size = androidx.compose.ui.geometry.Size(w, tall),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 2f)
+            )
+        }
+    }
+}
+
+private val VOICE_BARS = intArrayOf(10, 20, 14, 24, 12)
+private val IDLE_BARS = intArrayOf(9, 16, 22, 14, 10)
 
 /** Gradient send button that springs to life once there is something to send. */
 @Composable

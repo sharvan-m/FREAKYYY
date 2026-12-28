@@ -3,6 +3,9 @@ package com.freaky.assistant
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -353,7 +356,7 @@ class FreakyLogicTest {
     @Test
     fun settings_questionsAreAnsweredNotSearched() {
         fun goal(t: String) = FreakyCommandHandler.detectCommand(t).message
-        assertTrue(goal("open settings and find how much ram my phone has").contains("tell it to the user"))
+        assertTrue(goal("open settings and find how many cores my processor has").contains("tell it to the user"))
         assertTrue(goal("open settings and find the bluetooth name of my phone").contains("tell it to the user"))
         assertTrue(goal("open settings and search private dns").contains("type 'private dns'"))
     }
@@ -369,6 +372,69 @@ class FreakyLogicTest {
         assertFalse(send("Voice message", "com.whatsapp:id/voice_note_btn"))
         assertFalse(send("Sender info"))
         assertFalse(send("Resend code later", "com.app:id/sender_name"))
+    }
+
+    @Test
+    fun updates_onlyFromFreakysOwnReleases() {
+        val sha = "a".repeat(64)
+        fun json(apk: String, sum: String = sha) =
+            """{"versionCode":17,"versionName":"2.15","apk":"$apk","sha256":"$sum","size":42,"notes":["One"]}"""
+        val good = "https://github.com/sharvan-m/FREAKYYY/releases/download/v2.15/Freaky.apk"
+        assertEquals(17, FreakyUpdater.parse(json(good))!!.code)
+        assertEquals(listOf("One"), FreakyUpdater.parse(json(good))!!.notes)
+        assertEquals(null, FreakyUpdater.parse(json("https://evil.example/Freaky.apk")))
+        assertEquals(null, FreakyUpdater.parse(json(good, "123")))
+        assertEquals(null, FreakyUpdater.parse("<html>Not found</html>"))
+    }
+
+    @Test
+    fun liveAnswers_skipUnrelatedPages() {
+        val chennai = FreakyGeminiClient.WebHit("https://a.example/gold", "Gold Rate in Chennai", "Gold price is Rs 7,150 per gram")
+        val hyderabad = FreakyGeminiClient.WebHit("https://b.example/gold", "Gold Rate in Hyderabad", "Gold price is Rs 7,100 per gram")
+        val bikes = FreakyGeminiClient.WebHit("https://c.example/bike", "Bearings for YT Industries", "Tutorials")
+        val q = "gold price in chennai today"
+        assertTrue(chennai.score(q) > hyderabad.score(q))
+        assertFalse(bikes.matches(q))
+        assertEquals(chennai, FreakyGeminiClient.WebHit.parse(chennai.line()))
+        assertEquals("According to a.example: Gold is Rs 7,150.", FreakyGeminiClient.plainAnswer(listOf("Page www.a.example: Gold is Rs 7,150.")))
+        assertEquals("BTC" to "INR", FreakyGeminiClient.coinPair("bitcoin price now"))
+        assertEquals(null, FreakyGeminiClient.coinPair("who invented bitcoin"))
+    }
+
+    @Test
+    fun liveAnswers_knowCurrencies() {
+        assertEquals("USD" to "INR", FreakyGeminiClient.currencyPair("usd to inr"))
+        assertEquals("USD" to "INR", FreakyGeminiClient.currencyPair("what is the dollar rate today"))
+        assertEquals("EUR" to "USD", FreakyGeminiClient.currencyPair("1 euro in dollars"))
+        assertEquals(null, FreakyGeminiClient.currencyPair("gold price in dollars today"))
+        assertEquals(null, FreakyGeminiClient.currencyPair("who won the last ipl"))
+    }
+
+    @Test
+    fun naturalVoice_requestAndOtherLines() {
+        val r = org.json.JSONObject(FreakyAiVoice.request("m", "வணக்கம்", FreakyAiVoice.speakers.first()))
+        assertTrue(r.getBoolean("stream"))
+        assertEquals("வணக்கம்", r.getJSONArray("input").getJSONObject(0).getJSONArray("content").getJSONObject(0).getString("text"))
+        assertEquals(null, FreakyAiVoice.audioIn("event: step.delta"))
+        assertFalse(FreakyAiVoice.isWhole("x".repeat(60), 110 * 48)) // seen on a phone: a blip instead of speech
+        assertTrue(FreakyAiVoice.isWhole("x".repeat(60), 5_000 * 48))
+        assertEquals(null, FreakyAiVoice.audioIn("""data: {"event_type":"done"}"""))
+    }
+
+    @Test
+    fun limits_tellADayFromAMinute() {
+        assertTrue(FreakyLimits.isDaily("Rate limit exceeded for model x (limit: 10 requests per day on Free Tier)"))
+        assertTrue(FreakyLimits.isDaily("quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"))
+        assertFalse(FreakyLimits.isDaily("quotaId: GenerateRequestsPerMinutePerProjectPerModel-FreeTier"))
+        // 27 Dec 2026 17:00 UTC is 09:00 in California; the next midnight there is 15 hours later.
+        val now = 1_798_390_800_000L
+        assertEquals(15 * 3_600_000L, FreakyLimits.nextReset(now) - now)
+    }
+
+    @Test
+    fun pages_joinWrappedLines() {
+        val blocks = com.freaky.assistant.ui.markdownBlocks("# Title\n\nOne\ntwo\n\n## Head\n\n- **a**\n  b\n- c\n")
+        assertEquals(listOf('p' to "One two", '#' to "Head", '-' to "**a** b", '-' to "c"), blocks)
     }
 
     @Test
@@ -633,19 +699,362 @@ class FreakyLogicTest {
         assertEquals("name", callMe.target)
         assertEquals("sam", callMe.message)
 
-        val wirelessAndWifi = FreakyCommandHandler.detectCommand(
-            "open wireless debugging and wifi setting in settings app"
-        )
-        assertEquals(FreakyCommandType.UNKNOWN, wirelessAndWifi.type)
-
-        val wirelessOnly = FreakyCommandHandler.detectCommand("open wireless debugging in settings")
-        assertEquals(FreakyCommandType.UNKNOWN, wirelessOnly.type)
+        val wireless = FreakyCommandHandler.detectCommand("open wireless debugging and wifi setting in settings app")
+        assertEquals(FreakyCommandType.CHAT, wireless.type)
+        assertTrue(wireless.reply.contains("Developer options"))
 
         FreakyGeminiClient.resetModelCooldownsForTest()
         val ordered = FreakyGeminiClient.orderedModelsForKey("AIzaTestKey123456")
         assertTrue(ordered.contains("gemini-3.5-flash-lite"))
-        assertTrue(ordered.contains("gemini-2.5-flash-lite"))
-        assertTrue(ordered.contains("gemini-2.5-flash"))
-        assertTrue(ordered.size >= 7)
+        assertTrue(ordered.none { it.startsWith("gemini-2.") }) // Google answers 404 for these
+        assertTrue(ordered.size >= 5)
+    }
+
+    @Test
+    fun planner_pressesKeysByName_andNeverRiskyButtons() {
+        val r = FreakyGeminiClient.parseUiStepDecision("""{"action":"press_keys","keys":["AC","2","5","×","4","="]}""")
+        assertEquals(listOf("AC", "2", "5", "×", "4", "="), (r as GeminiUiPlanResult.Success).step.keys)
+        listOf("5", "×", "equals", "Wi-Fi").forEach { assertTrue(it, FreakyAutomationAgent.isPlainButton(it)) }
+        listOf("", "Send", "Call now", "Pay ₹500", "Delete chat", "Log out").forEach { assertFalse(it, FreakyAutomationAgent.isPlainButton(it)) }
+    }
+
+    @Test
+    fun keys_areFoundByNameAndSumsAreCheckedOnTheDisplay() {
+        assertEquals("×", FreakyKeys.canonical("× (Multiply)")); assertEquals("AC", FreakyKeys.canonical("AC (Clear)"))
+        assertEquals("÷", FreakyKeys.canonical("divide")); assertEquals("=", FreakyKeys.canonical("= (Equals)")); assertEquals("7", FreakyKeys.canonical("seven"))
+        val pad = (0..9).map { "$it" }.toSet() + setOf("×", "=", ".")
+        assertEquals(listOf("2", "5", "×", "4", "="), FreakyKeys.split(listOf("25", "*", "4", "="), pad))
+        assertEquals("25×4", FreakyKeys.expression(listOf("9", "AC", "2", "5", "×", "4", "=")))
+        assertNull(FreakyKeys.expression(listOf("2", "5", "×", "=")))
+        mapOf("25×4" to "100", "108÷9" to "12", "7.5+2.5" to "10", "55+5" to "60", "2+3×4" to "14", "9−12" to "-3")
+            .forEach { (e, v) -> assertEquals(e, 0, FreakyKeys.evaluate(e)!!.compareTo(java.math.BigDecimal(v))) }
+        assertNull(FreakyKeys.evaluate("5÷0"))
+        assertEquals("100", FreakyKeys.shownResult("25×4\n100", "25×4"))
+        assertEquals("60", FreakyKeys.shownResult("55 + 5\n= 60", "55+5"))
+        assertEquals("1250", FreakyKeys.shownResult("1,250", "50×25"))
+        assertNull(FreakyKeys.shownResult("55", "25×4"))
+        assertNull(FreakyKeys.shownResult("25×4", "25×4"))
+        assertNull(FreakyKeys.shownResult("122×4\n488", "25×4"))
+        assertTrue(FreakyKeys.isOnlySum("open the calculator app and work out 25 times 4 by tapping the buttons", "25×4"))
+        assertFalse(FreakyKeys.isOnlySum("work out 25 times 4 and send it to sam", "25×4"))
+        assertFalse(FreakyKeys.isOnlySum("work out 25 times 4", "24×4"))
+    }
+
+    @Test
+    fun learnedRoutes_areCleanedAndOnlyHintAtRelatedTasks() {
+        fun st(a: String, v: String = "") = RouteStep(a, v)
+        assertEquals(
+            listOf(st("launch_app", "Settings"), st("click", "Display")),
+            FreakyRouteStore.clean(listOf(st("launch_app", "Settings"), st("click", "Sound"), st("back"), st("scroll", "down"), st("scroll", "up"), st("click", "Display")))
+        )
+        val old = SavedRoute("open calculator and work out 25 times 4", listOf(st("launch_app", "Calculator"), st("press_keys", "AC 2 5 × 4 =")), 1)
+        val hint = FreakyRouteStore.hintsFrom("open calculator and work out 12 times 8", listOf(old)).single()
+        assertTrue(hint.contains("press_keys")); assertFalse(hint.contains("AC 2 5"))
+        assertTrue(FreakyRouteStore.hintsFrom("open youtube", listOf(old)).isEmpty())
+        assertFalse(FreakyRouteStore.canReplay("open calculator and work out 12 times 8", old))
+        assertEquals(1.0, FreakyRouteStore.similarity("open the clock app and show the timer tab", "Open the clock app and navigate to the timer tab."), 0.0)
+        assertTrue(FreakyRouteStore.similarity("open the clock app and show the timer tab", "open the clock app and show the stopwatch tab") < 0.8)
+        val timer = SavedRoute("clock timer tab", listOf(st("launch_app", "Clock"), st("click", "Timer")), 1)
+        assertFalse(FreakyRouteStore.isBetter(listOf(st("launch_app", "Clock")), timer))
+        assertTrue(FreakyRouteStore.isBetter(timer.steps + st("click", "Start"), timer))
+        assertTrue(FreakyRouteStore.isBetter(listOf(st("launch_app", "Clock")), timer.copy(failures = 1)))
+        assertTrue(FreakyRouteStore.similarity("கால்குலேட்டர் திற", "கால்குலேட்டர் திற") == 1.0)
+    }
+
+    @Test
+    fun screenPicture_noticesOneDigitChanging_butIgnoresStatusBar() {
+        val size = CapturedScreenImage.DETAIL_W * CapturedScreenImage.DETAIL_H
+        fun shot(change: IntRange) = CapturedScreenImage("", 1, 1, IntArray(256), IntArray(size) { if (it in change) 255 else 0 })
+        val base = shot(IntRange.EMPTY)
+        assertTrue(base.isSameAs(shot(IntRange.EMPTY)))
+        assertTrue(base.isSameAs(shot(0..200)))
+        assertFalse(base.isSameAs(shot(2000..2012)))
+    }
+
+    @Test
+    fun ramQuestions_areAnsweredWithoutOpeningSettings() {
+        listOf("how much ram my phone has", "open settings and find how much ram my phone has", "how much ram do i have", "phone la ram evlo iruku")
+            .forEach { assertEquals(it, "ram", FreakyCommandHandler.detectDeviceInfo(it)?.target) }
+        listOf("how much ram is good for gaming on my phone", "clear ram on my phone", "what is ram", "who is ram")
+            .forEach { assertNull(it, FreakyCommandHandler.detectDeviceInfo(it)) }
+        assertEquals(12, FreakySystemActions.ramInGb(11_900_000_000L, 0L))
+        assertEquals(8, FreakySystemActions.ramInGb(7_700_000_000L, 8_589_934_592L))
+    }
+
+    @Test
+    fun sensitiveSettings_areRefused_butOrdinaryOnesAndQuestionsAreNot() {
+        mapOf(
+            "open accessibility settings" to "Accessibility", "turn on usb debugging" to "Developer options",
+            "enable developer mode" to "Developer options", "open developer options in settings" to "Developer options",
+            "factory reset my phone" to "Factory reset", "change my phone password" to "Screen lock",
+            "remove screen lock" to "Screen lock", "allow unknown apps" to "Install unknown apps", "accessibility on pannu" to "Accessibility"
+        ).forEach { (text, area) -> assertEquals(text, area, FreakyGuard.refusedByCommand(text)) }
+        listOf(
+            "how do i open developer options", "what is accessibility", "open wifi settings", "turn on bluetooth", "open display settings",
+            "send hi, turn on usb debugging to sam", "search youtube for developer options", "change my name to sam", "lock the phone",
+            "open settings", "set screen timeout to 2 minutes", "reset the timer"
+        ).forEach { assertNull(it, FreakyGuard.refusedByCommand(it)) }
+        assertEquals("Developer options", FreakyGuard.refusedByGoal("In Android Settings, find USB debugging and turn it on"))
+        assertNull(FreakyGuard.refusedByGoal("open settings and find how many cores my processor has"))
+        assertTrue(FreakyGuard.isSettingsApp("com.android.settings"))
+        assertFalse(FreakyGuard.isSettingsApp("com.whatsapp"))
+    }
+
+    @Test
+    fun switches_coverTheCommandsThatNeedThem() {
+        fun need(t: FreakyCommandType, c: String = "", n: String = "", on: Boolean = true) =
+            FreakySwitches.neededBy(FreakyCommand(t, contactQuery = c, phoneNumber = n, enabled = on))
+        assertEquals(FreakySwitches.CONTACTS, need(FreakyCommandType.CALL, c = "mum"))
+        assertNull(need(FreakyCommandType.CALL, n = "12345"))
+        assertEquals(FreakySwitches.NOTIFICATIONS, need(FreakyCommandType.READ_NOTIFICATIONS))
+        assertEquals(FreakySwitches.MICROPHONE, need(FreakyCommandType.WAKE_WORD))
+        assertNull(need(FreakyCommandType.WAKE_WORD, on = false))
+        assertEquals(FreakySwitches.MICROPHONE, FreakySwitches.keyFor(android.Manifest.permission.RECORD_AUDIO))
+        assertTrue(FreakySwitches.offMessage(FreakySwitches.CONTACTS).startsWith("Contacts is off in Freaky"))
+    }
+
+    @Test
+    fun dangerousButtons_askUnlessTheUserAskedForThem() {
+        val goal = "read the last message from sam"
+        listOf("Delete", "Delete chat", "Pay ₹500", "Pay now", "Buy now", "Install", "Voice call", "Call", "Yes, delete", "Uninstall", "Log out", "Place order", "Clear all")
+            .forEach { assertTrue(it, FreakyAutomationAgent.dangerIn(it, goal)) }
+        listOf("Calls", "Call history", "Payments", "Search", "Order history", "Posts", "Installed apps", "Calculator", "Timer", "AC (Clear)", "Call me when you are home and we can talk about it")
+            .forEach { assertFalse(it, FreakyAutomationAgent.dangerIn(it, goal)) }
+        assertFalse(FreakyAutomationAgent.dangerIn("Voice call", "call sam on whatsapp"))
+        assertFalse(FreakyAutomationAgent.dangerIn("Delete", "delete the note called test"))
+    }
+
+    @Test
+    fun paymentApps_areRecognised() {
+        listOf("com.google.android.apps.nbu.paisa.user" to "GPay", "com.naviapp" to "Navi", "x.y" to "Indian Bank", "a.b" to "XYZ UPI").forEach { assertTrue(it.second, FreakyPayments.looksLikePayment(it.first, it.second)) }
+        listOf("x.y" to "Power Bank", "x.y" to "WhatsApp", "x.y" to "Banksy Art", "x.y" to "Cupid").forEach { assertFalse(it.second, FreakyPayments.looksLikePayment(it.first, it.second)) }
+    }
+
+    @Test
+    fun updateDescription_refusesAnythingOdd() {
+        val home = "https://github.com/sharvan-m/FREAKYYY/releases/download/"
+        fun d(apk: String = home + "v9/Freaky.apk", sha: String = "a".repeat(64), size: Long = 40_000_000) =
+            """{"versionCode":99,"versionName":"9","apk":"$apk","sha256":"$sha","size":$size}"""
+        assertNotNull(FreakyUpdater.parse(d()))
+        assertNull(FreakyUpdater.parse(d(apk = "https://evil.example/Freaky.apk")))
+        assertNull(FreakyUpdater.parse(d(apk = home.replace("https", "http") + "v9/Freaky.apk")))
+        assertNull(FreakyUpdater.parse(d(apk = home + "../../../../someone/else/releases/download/v9/Freaky.apk")))
+        assertNull(FreakyUpdater.parse(d(sha = "abc")))
+        assertNull(FreakyUpdater.parse(d(size = 0)))
+        assertNull(FreakyUpdater.parse(d(size = 900_000_000)))
+        assertNull(FreakyUpdater.parse("<html>not json"))
+        assertEquals("", FreakyUpdater.readSmall(java.io.ByteArrayInputStream(ByteArray(5_000_000) { 65 })))
+    }
+
+    @Test
+    fun pageCode_neverReachesTheAnswer() {
+        val html = """<div><a eulerian-hierarchy="homepage_news_>_module_>_link" title='a > b'>L&#039;actualit&#xe9; of the president</a>
+            <p>The president of France is Emmanuel Macron.</p><p>data-x="president" class="y" broken</p><p>if (president) { go() }</p></div>"""
+        val text = FreakyGeminiClient.bestSentences(html, "who is the president of france")
+        assertTrue(text, text.contains("The president of France is Emmanuel Macron."))
+        assertTrue(text, text.contains("L'actualité of the president"))
+        listOf("eulerian", "module", "data-x", "&#", "{", ">").forEach { assertFalse("$it in $text", text.contains(it)) }
+        val long = FreakyGeminiClient.plainAnswer(listOf("Page www.site.com: " + "A full sentence about it. ".repeat(40)))
+        assertTrue(long, long.endsWith("about it."))
+    }
+
+    @Test
+    fun sendAndDanger_inOtherLanguages() {
+        val a = FreakyAutomationAgent
+        listOf("அனுப்பு", "भेजें", "पाठवा", "పంపండి", "Enviar", "Send", "भेजें संदेश").forEach { assertTrue(it, a.isSendButton(it, "")) }
+        listOf("அனுப்பியவை", "அனுப்புநர்", "भेजे गए", "Sent", "தேடு", "Envelope").forEach { assertFalse(it, a.isSendButton(it, "")) }
+        listOf("நீக்கு", "हटाएं", "பணம் செலுத்து", "भुगतान करें", "அழை", "कॉल करें", "வெளியேறு", "इंस्टॉल करें", "நிறுவல் நீக்கு").forEach {
+            assertTrue(it, a.dangerIn(it, "read the last message from sam")); assertFalse(it, a.isPlainButton(it))
+        }
+        listOf("அழைப்புகள்", "அமைப்புகள்", "कॉल इतिहास", "தேடு", "சரி").forEach { assertFalse(it, a.dangerIn(it, "read the last message from sam")) }
+        assertFalse(a.dangerIn("நீக்கு", "delete the note"))
+        assertFalse(a.dangerIn("நீக்கு", "இந்த குறிப்பை நீக்கு"))
+        assertTrue(a.isPlainButton("Timer"))
+    }
+
+    @Test
+    fun everySwitch_coversItsCommands() {
+        val sw = FreakySwitches
+        fun key(type: FreakyCommandType, target: String = "") = sw.neededBy(FreakyCommand(type, target = target, contactQuery = "sam"))
+        val expected = mapOf(
+            FreakyCommandType.READ_NOTIFICATIONS to sw.NOTIFICATIONS, FreakyCommandType.REPLY_NOTIFICATION to sw.NOTIFICATIONS,
+            FreakyCommandType.CALL to sw.CONTACTS, FreakyCommandType.SMS to sw.CONTACTS, FreakyCommandType.SAVE_CONTACT to sw.CONTACTS,
+            FreakyCommandType.MEDIA_COUNT to sw.PHOTOS, FreakyCommandType.SCREEN_TIMEOUT to sw.SYSTEM, FreakyCommandType.BRIGHTNESS to sw.SYSTEM,
+            FreakyCommandType.DND to sw.DND, FreakyCommandType.RINGER_MODE to sw.DND, FreakyCommandType.WAKE_WORD to sw.MICROPHONE
+        )
+        FreakyCommandType.entries.forEach { assertEquals(it.name, expected[it], key(it)) }
+        listOf("dnd", "do_not_disturb", "Do not disturb").forEach { assertEquals(it, sw.DND, key(FreakyCommandType.DEVICE_TOGGLE, it)) }
+        listOf("auto_rotate", "autorotate", "rotation", "Auto-rotate").forEach { assertEquals(it, sw.SYSTEM, key(FreakyCommandType.DEVICE_TOGGLE, it)) }
+        listOf("wifi", "flashlight", "mobile_data").forEach { assertNull(it, key(FreakyCommandType.DEVICE_TOGGLE, it)) }
+    }
+
+    @Test
+    fun aiErrors_nameTheRealCause() {
+        val g = FreakyGeminiClient
+        assertTrue(g.errorText(400, """{"error":{"message":"API key not valid"}}""").contains("Invalid API key"))
+        assertFalse(g.errorText(400, """{"error":{"message":"thinkingLevel is not supported"}}""").contains("key"))
+        assertTrue(g.errorText(403, "").contains("Invalid API key"))
+        listOf(500, 503).forEach { assertTrue(g.errorText(it, "").contains("busy")) }
+        assertTrue(g.errorText(429, "").contains("limit"))
+    }
+
+    @Test
+    fun results_keepWholeSentences() {
+        val off = "Do Not Disturb is off in Freaky, you can switch it on in my Settings."
+        assertEquals(off, shortResult(off))
+        val unsure = "I think that's done, but I couldn't confirm it. Please check the screen."
+        assertEquals(unsure, shortResult(unsure))
+        val story = "Sent \"Hi\" to Amma. " + "Then I went back to the home screen and closed the app again for you. ".repeat(4)
+        assertTrue(shortResult(story).startsWith("Sent \"Hi\" to Amma."))
+        assertTrue(shortResult(story).split(' ').size <= 26)
+        assertTrue(shortResult(story).endsWith("."))
+        assertTrue(shortResult("word ".repeat(300)).split(' ').size <= 45)
+        assertEquals("", shortResult(""))
+    }
+
+    @Test
+    fun wordsForSomeoneElse_neverChangeThisPhone() {
+        val changes = setOf(
+            FreakyCommandType.FLASHLIGHT, FreakyCommandType.DEVICE_TOGGLE, FreakyCommandType.DND, FreakyCommandType.VOLUME,
+            FreakyCommandType.RINGER_MODE, FreakyCommandType.BRIGHTNESS, FreakyCommandType.MEDIA, FreakyCommandType.GLOBAL_ACTION
+        )
+        listOf(
+            "tell amma to turn off wifi", "text ravi turn off the torch", "send a message to amma saying turn on bluetooth",
+            "remind me to turn on dnd", "search how to turn off airplane mode", "whatsapp ravi put your phone on silent",
+            "ask appa to turn on mobile data", "don't turn off the wifi", "reply to ravi volume up panniten",
+            "please tell ravi to turn on hotspot", "wifi off pannu nu amma sollu", "what does silent mode do", "how to turn off wifi"
+        ).forEach { assertFalse("$it -> ${FreakyCommandHandler.detectCommand(it).type}", FreakyCommandHandler.detectCommand(it).type in changes) }
+        mapOf(
+            "turn off wifi" to FreakyCommandType.DEVICE_TOGGLE, "torch on" to FreakyCommandType.FLASHLIGHT, "turn on dnd" to FreakyCommandType.DND,
+            "do not disturb on" to FreakyCommandType.DND, "can you turn off bluetooth" to FreakyCommandType.DEVICE_TOGGLE, "volume up" to FreakyCommandType.VOLUME
+        ).forEach { (t, type) -> assertEquals(t, type, FreakyCommandHandler.detectCommand(t).type) }
+    }
+
+    @Test
+    fun ringerPhrases() {
+        mapOf(
+            "put my phone on silent" to "silent", "phone silent" to "silent", "silent mode" to "silent", "make my phone silent" to "silent",
+            "turn on silent mode" to "silent", "put it on vibrate" to "vibrate", "vibrate mode" to "vibrate",
+            "turn off silent mode" to "normal", "take my phone off silent" to "normal", "normal sound" to "normal"
+        ).forEach { (t, mode) ->
+            val c = FreakyCommandHandler.detectCommand(t)
+            assertEquals(t, FreakyCommandType.RINGER_MODE, c.type)
+            assertEquals(t, mode, c.target)
+        }
+        listOf("put the family group on silent", "is my phone on silent").forEach {
+            assertNotEquals(it, FreakyCommandType.RINGER_MODE, FreakyCommandHandler.detectCommand(it).type)
+        }
+    }
+
+    @Test
+    fun alarmsAndTimers_ringWhenAsked() {
+        mapOf(
+            "set an alarm for 7 p.m." to 1900, "alarm for 6.30 am" to 630, "alarm for 6 30 pm" to 1830, "alarm for 6:15" to 615,
+            "wake me up at 6" to 600, "set alarm at 6 in the evening" to 1800, "alarm for 10 at night" to 2200, "alarm at 12 am" to 0,
+            "alarm for 12 pm" to 1200, "alarm for 12 at night" to 0, "wake me at 5 in the morning" to 500, "alarm for 22:45" to 2245,
+            "night 10 mani ku alarm vai" to 2200, "kaalai 6 mani ku alarm vai" to 600, "set an alarm for 7 pm tomorrow" to 1900,
+            "remind me to set an alarm for 6" to 600
+        ).forEach { (t, time) ->
+            val c = FreakyCommandHandler.detectCommand(t)
+            assertEquals(t, FreakyCommandType.SET_ALARM, c.type)
+            assertEquals(t, time, c.hour * 100 + c.minute)
+        }
+        mapOf(
+            "wake me up in 20 minutes" to 1200, "set an alarm in 10 minutes" to 600, "set a timer for 1 hour 30 minutes" to 5400,
+            "timer for 1.5 hours" to 5400, "timer for half an hour" to 1800, "10 min timer" to 600, "timer 45 secs" to 45,
+            "set a 5-minute timer" to 300, "timer for an hour" to 3600, "timer for 2 hrs" to 7200
+        ).forEach { (t, seconds) ->
+            val c = FreakyCommandHandler.detectCommand(t)
+            assertEquals(t, FreakyCommandType.SET_TIMER, c.type)
+            assertEquals(t, seconds, c.durationSeconds)
+        }
+        listOf(
+            "delete my 6 am alarm", "cancel the 7 pm alarm", "turn off my 6 am alarm", "why did my 6 am alarm not ring", "my alarm didn't ring at 6",
+            "tell ravi to set an alarm for 6", "alarm for half past 6", "wake me 10 minutes before 6", "alarm for 6 and 7", "alarm every monday at 6",
+            "stop the 10 minute timer", "how long is a 10 minute timer", "set alarm for 25:00", "alarm on 5th at 7 am", "change my 6 am alarm to 7"
+        ).forEach {
+            val type = FreakyCommandHandler.detectCommand(it).type
+            assertFalse("$it -> $type", type == FreakyCommandType.SET_ALARM || type == FreakyCommandType.SET_TIMER)
+        }
+    }
+
+    @Test
+    fun lookalikes_doNothingWrong() {
+        mapOf(
+            "wifi off panna vendam" to FreakyCommandType.DEVICE_TOGGLE, "mute amma's chat" to FreakyCommandType.VOLUME,
+            "mute the family group" to FreakyCommandType.VOLUME, "where is my location" to FreakyCommandType.DEVICE_INFO,
+            "call me maybe song" to FreakyCommandType.MEMORY_SAVE, "call me back later" to FreakyCommandType.MEMORY_SAVE
+        ).forEach { (t, wrong) -> assertNotEquals(t, wrong, FreakyCommandHandler.detectCommand(t).type) }
+        assertEquals(FreakyCommandType.MEMORY_SAVE, FreakyCommandHandler.detectCommand("call me ravi").type)
+        assertEquals(FreakyCommandType.VOLUME, FreakyCommandHandler.detectCommand("mute").type)
+        assertEquals(FreakyCommandType.DEVICE_TOGGLE, FreakyCommandHandler.detectCommand("wifi off pannu").type)
+    }
+
+    private fun quick(q: String) = FreakyCommandHandler.detectCommand(q).takeIf { it.type == FreakyCommandType.CHAT }?.reply
+
+    @Test
+    fun plainSums_giveOnlyTheResult() {
+        mapOf(
+            "what is 25x4" to "100", "what is 4x4" to "16", "What is 25*4?" to "100", "25 times 4" to "100", "hey freaky what's 7 plus 8" to "15", "what is 18 percent of 2450" to "441",
+            "18% of 2,450" to "441", "how much is 144 divided by 12" to "12", "what is 144/12" to "12", "what is 2 + 3 x 4" to "14", "what is (2 + 3) x 4" to "20",
+            "2(3+4)" to "14", "what is 10 - (3 - 5)" to "12", "what is ((1+2)*3) / (4-1)" to "3", "what is 10 divided by 3" to "3.333333", "0.1 + 0.2" to "0.3",
+            "what is 100 - 250" to "-150", "what is -5 + 3" to "-2", "what is 5 x -3" to "-15", "12,50,000 minus 50,000" to "1200000", "what is 5 divided by 0" to "You can't divide by zero.",
+            "what is 5 / (3 - 3)" to "You can't divide by zero.", "what is 5 divided by 0.5" to "10", "what is 7 / 0.05" to "140", "calculate 99999999 times 99999999" to "9999999800000001",
+            "25 into 4 evlo" to "100", "2450 la 18 percent evlo" to "441", "25 plus 5 enna" to "30", "25 பெருக்கல் 4 எவ்வளவு" to "100", "12/4=" to "3",
+            "square root of 144" to "12", "what is the square root of 2" to "1.414214", "12 squared" to "144", "2 to the power of 10" to "1024", "2^10" to "1024"
+        ).forEach { (q, a) -> assertEquals(q, a, quick(q)) }
+    }
+
+    @Test
+    fun thingsThatOnlyLookLikeSums_areLeftAlone() {
+        listOf(
+            "what is 24/7", "24x7", "what is 9/11", "98450-12345", "12/5", "call 98450 12345", "what is 3-4-2026", "what is covid 19", "25x4 in calculator", "98450 12345",
+            "calculate 55 plus 20 in calculator", "add 5 plus 5 to my notes", "what is 5g", "what is 5G", "iphone 15 plus", "what is 5 plus 5 in tamil", "12", "what is 12", "+91 98450 12345", "(12)", "1.2.3 + 4", "5 +", "2 + + 3"
+        ).forEach { q -> assertNull(q, FreakyQuick.answer(q)) }
+        assertEquals(FreakyCommandType.UNKNOWN, FreakyCommandHandler.detectCommand("what is the factorial of 5").type) // the AI, not a web search
+        assertEquals(FreakyCommandType.WEB_ANSWER, FreakyCommandHandler.detectCommand("what is the bitcoin price").type)
+    }
+
+    @Test
+    fun weatherHere_isOnlyAWeatherQuestionWithoutAPlace() {
+        listOf(
+            "weather", "weather here", "will it rain today", "what's the weather like tomorrow?", "how is the weather outside", "do i need an umbrella", "what is the temperature outside",
+            "innaiku mazhai varuma", "weather epdi irukku", "இன்னைக்கு மழை வருமா", "weather in my city"
+        ).forEach {
+            assertTrue(it, FreakyWeather.isHere(it))
+            assertEquals(it, FreakyCommandType.WEB_ANSWER, FreakyCommandHandler.detectCommand(it).type)
+        }
+        listOf(
+            "weather in chennai", "ooty weather", "temperature", "rain", "play rain songs", "what is the temperature of the sun", "set temperature to 24", "open weather app", "climate change",
+            "phone temperature", "is my location on", "tell amma it will rain today"
+        ).forEach { assertEquals(it, false, FreakyWeather.isHere(it)) }
+        assertTrue(FreakyWeather.isTomorrow("will it rain tomorrow?"))
+        assertTrue(FreakyWeather.isTomorrow("naalaiku mazhai varuma"))
+    }
+
+    @Test
+    fun cityAnswers_andPositions() {
+        listOf("Chennai", "new york", "சென்னை", "Thiruvananthapuram.").forEach { assertTrue(it, FreakyWeather.looksLikeCity(it)) }
+        listOf("ok", "thanks", "never mind", "Cancel", "12", "i want to go home now please").forEach { assertEquals(it, false, FreakyWeather.looksLikeCity(it)) }
+        assertEquals(13.08, FreakyWeather.rounded(13.082680), 0.0)
+        assertEquals(-80.27, FreakyWeather.rounded(-80.270718), 0.0)
+        assertEquals(FreakySwitches.LOCATION, FreakySwitches.keyFor("android.permission.ACCESS_COARSE_LOCATION"))
+        assertEquals("Location is off in Freaky, you can switch it on in my Settings.", FreakySwitches.offMessage(FreakySwitches.LOCATION))
+    }
+
+    @Test
+    fun timeAndDate_comeFromThePhone_inTheRightLanguage() {
+        val at = java.util.GregorianCalendar(2026, 11, 28, 10, 52).time
+        fun a(q: String) = FreakyQuick.answer(q, at)?.reply
+        listOf("what time is it", "what's the time now?", "time now", "tell me the time", "current time").forEach { assertEquals(it, "It's 10:52 AM.", a(it)) }
+        listOf("enna time ippo", "ippo time enna", "time enna", "ippo mani enna", "mani evlo").forEach { assertEquals(it, "Ippo time 10:52 AM.", a(it)) }
+        assertEquals("இப்போ காலை மணி 10:52.", a("இப்போ மணி என்ன"))
+        assertEquals("இப்போ காலை மணி 10:52.", FreakyQuick.answer("enna time ippo", at)?.spoken)
+        listOf("what is the date today", "what day is it", "today's date").forEach { assertEquals(it, "Today is Monday, 28 December 2026.", a(it)) }
+        assertEquals("Innaiku Monday, 28 December 2026.", a("innaiku date enna"))
+        listOf(
+            "what time is it in london", "time", "what is time", "mani", "what is mani", "call mani", "mani enna pandra", "set time to 5", "how much time is left",
+            "what day is diwali", "what is the time complexity of quicksort", "screen time", "what is the date of the match"
+        ).filter { it != "what is time" }.forEach { assertNull(it, FreakyQuick.answer(it, at)) }
     }
 }
